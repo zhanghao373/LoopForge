@@ -148,6 +148,45 @@ exec sleep 30
 	stopHostBrowsers(workspace)
 }
 
+func TestHostBrowserMCPInstallsPinnedExecutableOnce(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	npm := `#!/bin/sh
+printf '%s\n' "$@" >> "$BROWSER_INSTALL_LOG"
+shift
+test "$1" = --prefix || exit 2
+/bin/mkdir -p "$2/node_modules/.bin"
+printf '#!/bin/sh\nexit 0\n' > "$2/node_modules/.bin/playwright-mcp"
+/bin/chmod 755 "$2/node_modules/.bin/playwright-mcp"
+`
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(npm), 0755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(root, "npm.log")
+	t.Setenv("PATH", bin)
+	t.Setenv("AGENTFLOW_RUNTIME_CLI_DIR", filepath.Join(root, "tools"))
+	t.Setenv("BROWSER_INSTALL_LOG", logPath)
+	first, err := hostBrowserMCPExecutable(context.Background())
+	if err != nil || !filepath.IsAbs(first) || filepath.Base(first) != "playwright-mcp" {
+		t.Fatalf("prepared browser command = %q, err = %v", first, err)
+	}
+	second, err := hostBrowserMCPExecutable(context.Background())
+	if err != nil || second != first {
+		t.Fatalf("cached browser command = %q, err = %v", second, err)
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil || strings.Count(string(log), "@playwright/mcp@"+playwrightMCPVersion) != 1 ||
+		!strings.Contains(string(log), "--ignore-scripts") {
+		t.Fatalf("unexpected npm setup %q: %v", log, err)
+	}
+}
+
 func TestDockerBrowserImageAndSidecarWithFakeCLI(t *testing.T) {
 	workspace := t.TempDir()
 	cvRInstallFakeDocker(t, workspace)

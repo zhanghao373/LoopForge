@@ -27,11 +27,12 @@ const (
 const DeepSeekHarnessVersion = "0.2.2-rc.1"
 
 type onDemandCLI struct {
-	Engine       string
-	Binary       string
-	Package      string
-	Script       string
-	RelaxEngines bool
+	Engine        string
+	Binary        string
+	Package       string
+	Script        string
+	RelaxEngines  bool
+	IgnoreScripts bool
 	// Bundled CLIs ship in the published image, so its sandboxes never
 	// install them.
 	Bundled bool
@@ -134,7 +135,10 @@ func onDemandCLILabel(engine string) string {
 }
 
 func installNPMCLI(ctx context.Context, spec onDemandCLI) (string, error) {
-	root := RuntimeCLIDir()
+	return installNPMCLIIn(ctx, RuntimeCLIDir(), spec)
+}
+
+func installNPMCLIIn(ctx context.Context, root string, spec onDemandCLI) (string, error) {
 	if root == "" {
 		return "", errors.New("没有配置 CLI 安装目录")
 	}
@@ -168,6 +172,9 @@ func npmCLIInstallArgs(stage string, spec onDemandCLI) []string {
 		args = append(args, "--engine-strict=false")
 	} else {
 		args = append(args, "--engine-strict")
+	}
+	if spec.IgnoreScripts {
+		args = append(args, "--ignore-scripts")
 	}
 	return append(args, spec.Package)
 }

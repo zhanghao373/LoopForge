@@ -53,7 +53,7 @@ func TestIDEStartupReusesPreparedEnvironment(t *testing.T) {
 const assert = require('node:assert/strict');
 const { createDOM } = require('./hui_fake_dom.js');
 
-async function openIDE({ status, readOnly = false, preparation }) {
+async function openIDE({ status, readOnly = false, preparation, workbenchReady = Promise.resolve() }) {
   const dom = createDOM();
   const { document, window } = dom;
   const host = dom.html('<div id="workbench"></div>');
@@ -72,7 +72,11 @@ async function openIDE({ status, readOnly = false, preparation }) {
   window.location = new URL('https://ide.test/vscode.html?run=test&embed=1');
   window.require = (_modules, start) => {
     startWorkbench = () => start({
-      create() {},
+      create(_, options) {
+        assert.equal(options.initialColorTheme.themeType, 'light');
+        assert.equal(options.configurationDefaults['workbench.colorTheme'], 'Default Light Modern');
+      },
+      env: { getUriScheme: () => workbenchReady },
       commands: { executeCommand: command => commands.push(command) }
     }, { URI: { from: value => value, parse: value => value } });
   };
@@ -99,15 +103,24 @@ async function openIDE({ status, readOnly = false, preparation }) {
   return {
     terminal: document.querySelector('button[aria-label="新建终端"]'),
     status: document.querySelector('.vscode-toolbar-status'),
+    host,
     preparationMethods, commands, startWorkbench, settle: dom.settle
   };
 }
 
 (async () => {
-  const warm = await openIDE({ status: 'ready' });
+  let finishStartup;
+  const workbenchReady = new Promise(resolve => { finishStartup = resolve; });
+  const warm = await openIDE({ status: 'ready', workbenchReady });
   assert.deepEqual(warm.preparationMethods, ['GET'], 'a ready environment needs no preparation POST');
   assert.equal(warm.terminal.disabled, true, 'the terminal command needs the workbench');
   warm.startWorkbench();
+  await warm.settle();
+  assert.ok(warm.host.querySelector('.vscode-boot'), 'keep the loading indicator while the workbench opens');
+  assert.equal(warm.terminal.disabled, true);
+  finishStartup();
+  await warm.settle();
+  assert.equal(warm.host.querySelector('.vscode-boot'), null);
   assert.equal(warm.terminal.disabled, false);
   warm.terminal.onclick();
   assert.deepEqual(warm.commands, ['agentflow.newTerminal']);
@@ -126,8 +139,18 @@ async function openIDE({ status, readOnly = false, preparation }) {
 
   const viewer = await openIDE({ status: 'unprepared', readOnly: true });
   viewer.startWorkbench();
+  await viewer.settle();
   assert.deepEqual(viewer.preparationMethods, ['GET']);
   assert.equal(viewer.terminal.disabled, true);
+
+  let failStartup;
+  const failed = await openIDE({ status: 'ready', workbenchReady: new Promise((_, reject) => { failStartup = reject; }) });
+  failed.startWorkbench();
+  await failed.settle();
+  failStartup(new Error('Cannot open workbench'));
+  await failed.settle();
+  assert.equal(failed.host.querySelector('.vscode-boot'), null);
+  assert.match(failed.host.querySelector('.vscode-error').textContent, /Cannot open workbench/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {

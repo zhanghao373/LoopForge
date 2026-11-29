@@ -7,7 +7,7 @@
   const toolbar=document.createElement('header');toolbar.className='vscode-toolbar';
   // Like an AI IDE, the workspace is editable whenever the server allows it,
   // also while SOP agents run; there is no separate "enable edit" step.
-  // The toolbar reads as VS Code chrome (Dark Modern title bar, ghost action
+  // The toolbar reads as VS Code chrome (Light Modern title bar, ghost action
   // buttons). Codicon glyphs only exist after the workbench boots, so the
   // icons are inline SVGs drawn in the same 16px style.
   const svg=d=>`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -127,7 +127,8 @@
     return;
   }
 
-  host.innerHTML = `<div class="vscode-boot"><span class="vscode-spinner"></span><b>正在启动 VS Code…</b></div>`;
+  host.innerHTML = `<div class="vscode-boot" role="status"><span class="vscode-spinner" aria-hidden="true"></span><b>正在启动 VS Code…</b></div>`;
+  const boot = host.querySelector('.vscode-boot');
 
   const baseUrl = `${location.origin}/vscode-web`;
   loadStyle(`${baseUrl}/out/vs/workbench/workbench.web.main.css`);
@@ -180,10 +181,11 @@
     Object.keys(self.webPackagePaths || {}).forEach(key => {
       paths[key] = `${baseUrl}/node_modules/${key}/${self.webPackagePaths[key]}`;
     });
+    // AMD also supplies extension roots. A query on those URIs breaks
+    // the extension host's lookup for the extension that calls require('vscode').
     window.require.config({
       baseUrl: `${baseUrl}/out`,
       recordStats: true,
-      urlArgs: 'v=native-scm-47',
       trustedTypesPolicy: window.trustedTypes?.createPolicy('amdLoader', {
         createScriptURL(value) {
           if (value.startsWith(location.origin) || value.startsWith('/')) return value;
@@ -194,8 +196,11 @@
     });
     await loadScript(`${baseUrl}/out/vs/workbench/workbench.web.main.nls.js?v=native-scm-47`);
     await loadScript(`${baseUrl}/out/vs/workbench/workbench.web.main.js?v=native-scm-47`);
-    window.require(['vs/workbench/workbench.web.main', 'vs/base/common/uri'], (workbench, uriMod) => {
-      const URI = uriMod.URI;
+    await new Promise((resolve, reject) => {
+      window.require(['vs/workbench/workbench.web.main', 'vs/base/common/uri'], (workbench, uriModule) => {
+        resolve([workbench, uriModule]);
+      }, reject);
+    }).then(async ([workbench, { URI }]) => {
       const folderUri = URI.from({
         scheme: 'agentflow',
         authority: runId,
@@ -210,17 +215,17 @@
         })()
       });
       const extensionUri = URI.parse(`${location.origin}/extensions/agentflow-workspace`);
-      host.replaceChildren();
       workbench.create(host, {
         additionalBuiltinExtensions: [extensionUri],
         folderUri,
+        initialColorTheme: { themeType: 'light' },
         workspaceProvider: {
           workspace: { folderUri },
           trusted: true,
           open: async () => true
         },
         configurationDefaults: {
-          'workbench.colorTheme': 'Default Dark Modern',
+          'workbench.colorTheme': 'Default Light Modern',
           'workbench.startupEditor': 'none',
           'window.commandCenter': true,
           'workbench.layoutControl.enabled': true,
@@ -272,10 +277,11 @@
           }
         ]
       });
+      // The embedder API resolves after VS Code has opened the workbench.
+      await workbench.env.getUriScheme();
+      boot.remove();
       window.agentflowIDEWorkbench = workbench;
       paintToolbar();
-    }, err => {
-      showError('VS Code 启动失败', err?.message || String(err));
     });
   })().catch(err => {
     showError('VS Code 启动失败', err?.message || String(err));

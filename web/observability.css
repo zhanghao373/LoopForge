@@ -215,6 +215,11 @@
 .telemetry-category.verification{color:var(--green)}
 .telemetry-category.error{color:var(--red)}
 .telemetry-event .msg{color:var(--muted);word-break:break-word}
+.telemetry-event>div{min-width:0;overflow-wrap:anywhere}
+.telemetry-event p{white-space:pre-wrap}
+.trace-log-details{margin:4px 0;color:var(--muted)}
+.trace-log-details summary{cursor:pointer}
+.trace-log-details pre{max-height:180px;margin:4px 0;padding:8px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel-2);font-family:var(--mono)}
 .hook-trace-facts{display:flex;flex-wrap:wrap;gap:5px 12px;margin:7px 0}
 .hook-trace-facts div{display:flex;align-items:center;gap:4px}
 .hook-trace-facts dt{color:var(--muted-2);font-size:9px}

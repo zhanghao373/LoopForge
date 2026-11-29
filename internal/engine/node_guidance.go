@@ -105,6 +105,10 @@ func (e *Engine) recordNodeGuidance(runID string, req NodeGuidanceRequest) error
 }
 
 func (e *Engine) forwardNodeGuidance(ctx context.Context, run domain.Run, guidance NodeGuidanceRequest) error {
+	return e.forwardNodeControl(ctx, run, "guide-node", "定向指导", guidance)
+}
+
+func (e *Engine) forwardNodeControl(ctx context.Context, run domain.Run, path, action string, payload any) error {
 	e.mu.Lock()
 	token := e.controlToken
 	e.mu.Unlock()
@@ -112,13 +116,13 @@ func (e *Engine) forwardNodeGuidance(ctx context.Context, run domain.Run, guidan
 	if base == "" || token == "" {
 		return errors.New("无法连接运行所属的 Worker，请检查内部控制连接配置")
 	}
-	body, err := json.Marshal(guidance)
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/internal/runs/"+url.PathEscape(run.ID)+"/guide-node", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/internal/runs/"+url.PathEscape(run.ID)+"/"+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -126,7 +130,7 @@ func (e *Engine) forwardNodeGuidance(ctx context.Context, run domain.Run, guidan
 	request.Header.Set("Content-Type", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("提交定向指导：%w", err)
+		return fmt.Errorf("提交%s：%w", action, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusConflict {
@@ -136,7 +140,7 @@ func (e *Engine) forwardNodeGuidance(ctx context.Context, run domain.Run, guidan
 		}
 	}
 	if response.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("Worker 无法接收定向指导（HTTP %d）", response.StatusCode)
+		return fmt.Errorf("Worker 无法接收%s（HTTP %d）", action, response.StatusCode)
 	}
 	return nil
 }

@@ -480,7 +480,7 @@ func workspaceTreeSkipped(rel string, d fs.DirEntry) bool {
 		return false
 	}
 	switch strings.ToLower(d.Name()) {
-	case ".agentflow", "node_modules", ".cache", "vendor":
+	case ".agentflow", "node_modules", ".cache", "vendor", ".pnpm-store", ".next", ".venv":
 		return true
 	}
 	return false

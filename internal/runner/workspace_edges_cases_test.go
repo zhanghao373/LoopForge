@@ -112,3 +112,31 @@ func TestWorkspaceGitFailureAndNoRepositoryDiff(t *testing.T) {
 		t.Fatal("canceled diff accepted")
 	}
 }
+
+func TestWorkspaceGitChangesPruneUntrackedToolCaches(t *testing.T) {
+	root := t.TempDir()
+	cvRGit(t, root, "init", "-q")
+	write := func(path, content string) {
+		t.Helper()
+		file := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".next/version.txt", "old")
+	cvRGit(t, root, "add", "-f", ".next/version.txt")
+	write(".next/version.txt", "new")
+	write(".next/cache", "ignore")
+	write("frontend/.pnpm-store/cache", "ignore")
+	write(".venv/bin/tool", "ignore")
+	write("result.md", "visible")
+	changes, warning := runnerCollectWorkspaceChanges(context.Background(), root, nil)
+	if warning != "" || len(changes) != 2 ||
+		changes[0].Path != ".next/version.txt" || changes[0].Index != "A" || changes[0].Worktree != "M" ||
+		changes[1].Path != "result.md" || changes[1].Index != "?" || changes[1].Worktree != "?" {
+		t.Fatalf("unexpected changes: %+v, warning = %q", changes, warning)
+	}
+}

@@ -353,10 +353,8 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 	return nil
 }
 
-// Retry reopens a stopped workflow from a selected
-// node while preserving the original run, succeeded upstream nodes, and their
-// frozen artifacts. Succeeded runs may already have a cleaned workspace; those
-// are revived so the operator can adjust context and replay from a node.
+// Retry reopens a stopped workflow or retries a waiting node in a live branch,
+// preserving the original run, succeeded upstream nodes, and their artifacts.
 // A manual retry grants exactly one extra attempt when the node has exhausted
 // its configured automatic attempts. Empty nodeID resumes from the interrupted node.
 func (e *Engine) Retry(runID, nodeID, reason, humanContext string, expected ...NodeExpectation) error {
@@ -365,11 +363,32 @@ func (e *Engine) Retry(runID, nodeID, reason, humanContext string, expected ...N
 
 // RetryContext reuses the caller's workspace lease while restoring a reclaimed run.
 func (e *Engine) RetryContext(ctx context.Context, runID, nodeID, reason, humanContext string, expected ...NodeExpectation) error {
+	if nodeID != "" {
+		run, ok := e.repo.RunState(runID)
+		if ok && canRetryLiveBranch(run, nodeID) && run.OwnerInstanceID != "" &&
+			run.LeaseUntil.After(time.Now().UTC()) && !e.ownsRun(run) {
+			if err := checkNodeExpectation(run, expected); err != nil {
+				return err
+			}
+			node := run.Nodes[nodeID]
+			return e.forwardNodeControl(ctx, run, "retry-node", "重跑节点", nodeRetryRequest{
+				Expected: NodeExpectation{NodeID: nodeID, Status: node.Status, Attempt: node.Attempt, ReworkCount: node.ReworkCount},
+				Reason:   reason,
+				Context:  humanContext,
+			})
+		}
+	}
 	if err := e.retryContext(ctx, runID, nodeID, reason, humanContext, "", expected...); err != nil {
 		return err
 	}
 	e.resumeParentAfterChildRecoveryContext(ctx, runID)
 	return nil
+}
+
+func canRetryLiveBranch(run domain.Run, nodeID string) bool {
+	node := run.Nodes[nodeID]
+	return run.Status == "running" && node != nil && node.Status == "waiting_approval" &&
+		len(run.WorkflowSnapshot.Nodes) > 0 && !run.CancelRequested && !run.PauseRequested && run.WorkspaceCleanedAt.IsZero()
 }
 
 // cancelLiveChildRuns stops child SOP runs whose parent node was reset and no
@@ -479,13 +498,23 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			return fmt.Errorf("retry node is not in the current SOP")
 		}
 	}
-	nodeStatus := r.Nodes[nodeID].Status
-	waitingRetry := r.Status == "waiting" && nodeStatus == "waiting_approval"
+	wf := r.WorkflowSnapshot
+	reset := descendants(wf, nodeID)
+	reset[nodeID] = true
+	liveBranchRetry := explicitNode && canRetryLiveBranch(r, nodeID) && e.ownsRun(r)
+	if liveBranchRetry {
+		for id := range reset {
+			if nr := r.Nodes[id]; nr != nil && (nr.Status == "running" || nr.Status == "pending_input") {
+				return fmt.Errorf("cannot retry node %s while dependent node %s is still active", nodeID, id)
+			}
+		}
+	}
+	waitingRetry := r.Status == "waiting" && r.Nodes[nodeID].Status == "waiting_approval"
 	replaySucceeded := r.Status == "succeeded"
-	if r.Status == "running" || r.HasActiveNode() {
+	if !liveBranchRetry && (r.Status == "running" || r.HasActiveNode()) {
 		return fmt.Errorf("run is still active")
 	}
-	if r.Status != "waiting" && r.Status != "failed" && r.Status != "cancelled" && !replaySucceeded {
+	if !liveBranchRetry && r.Status != "waiting" && r.Status != "failed" && r.Status != "cancelled" && !replaySucceeded {
 		return fmt.Errorf("only failed, cancelled, waiting, or succeeded replay decisions can be resumed")
 	}
 	if explicitNode && !replayUpstreamSucceeded(r, nodeID) {
@@ -543,9 +572,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			reason = "从中断处继续"
 		}
 	}
-	reset := descendants(r.WorkflowSnapshot, nodeID)
-	reset[nodeID] = true
-	if e.executes() && len(reset) >= len(r.WorkflowSnapshot.Nodes) {
+	if !liveBranchRetry && e.executes() && len(reset) >= len(wf.Nodes) {
 		// Replaying the whole SOP against the previous attempt's container
 		// inherits whatever that attempt broke or filled up, and the container
 		// would otherwise survive until the run finally succeeds. Dropping the
@@ -562,7 +589,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 	// whole-SOP check above so reviving siblings never discards the checkout.
 	var revived []string
 	for _, node := range r.WorkflowSnapshot.Nodes {
-		if reset[node.ID] {
+		if liveBranchRetry || reset[node.ID] {
 			continue
 		}
 		if nr := r.Nodes[node.ID]; nr != nil && nr.Status == "cancelled" {
@@ -611,6 +638,19 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 		e.event(&r, "", "node.retry_requested", "一并恢复被取消的并行分支："+strings.Join(revived, "、"))
 	}
 	appendControlTelemetry(&r, nodeID, "node.retry_requested", retryLabel+"："+strings.TrimSpace(reason))
+	if liveBranchRetry {
+		// Keep the live scheduler and its lease. Its next graph read will pick
+		// up this branch; the revision check protects a concurrent pause/cancel.
+		if err := e.repo.PutRunAtRevision(r, r.Revision); err != nil {
+			return err
+		}
+		e.cancelLiveChildRuns(stale)
+		e.publish(runID)
+		if !e.isRunSchedulerActive(runID) {
+			e.resume(runID)
+		}
+		return nil
+	}
 	r.CancelRequested = false
 	r.PauseRequested = false
 	r.Status = "running"

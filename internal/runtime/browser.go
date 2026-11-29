@@ -29,9 +29,12 @@ import (
 //go:embed browser_assets/Dockerfile browser_assets/entrypoint.sh browser_assets/cdp-relay.mjs
 var browserAssets embed.FS
 
+var hostBrowserMCPInstallMu sync.Mutex
+
 const (
 	BrowserMCPServerID   = "agentflow-browser"
-	playwrightMCPPackage = "@playwright/mcp@0.0.83"
+	playwrightMCPVersion = "0.0.83"
+	playwrightMCPBinary  = "playwright-mcp"
 	browserMCPPort       = 8931
 	browserRunLabel      = "agentflow.browser.run"
 	browserOwnerLabel    = "agentflow.browser.owner"
@@ -318,6 +321,10 @@ func hostBrowserDir(runID string) string {
 }
 
 func ensureHostBrowser(ctx context.Context, workspace, runID string) (domain.MCPServerDefinition, error) {
+	command, err := hostBrowserMCPExecutable(ctx)
+	if err != nil {
+		return domain.MCPServerDefinition{}, err
+	}
 	hostBrowsers.Lock()
 	defer hostBrowsers.Unlock()
 	hostBrowsers.reaper.Do(func() { go reapHostBrowsers() })
@@ -366,12 +373,44 @@ func ensureHostBrowser(ctx context.Context, workspace, runID string) (domain.MCP
 		}
 		hostBrowsers.items[runID] = b
 	}
-	command, args := "npx", []string{"-y", playwrightMCPPackage}
-	if bin, err := exec.LookPath("playwright-mcp"); err == nil {
-		command, args = bin, nil
-	}
-	args = append(args, "--cdp-endpoint", fmt.Sprintf("http://127.0.0.1:%d", b.port), "--shared-browser-context", "--output-dir", filepath.Join(workspace, ".agentflow", "browser"))
+	args := []string{"--cdp-endpoint", fmt.Sprintf("http://127.0.0.1:%d", b.port), "--shared-browser-context", "--output-dir", filepath.Join(workspace, ".agentflow", "browser")}
 	return domain.MCPServerDefinition{ID: BrowserMCPServerID, Name: "Agent 浏览器", Transport: "stdio", Command: command, Args: args}, nil
+}
+
+func hostBrowserMCPExecutable(ctx context.Context) (string, error) {
+	if bin, err := exec.LookPath(playwrightMCPBinary); err == nil {
+		return bin, nil
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		return "", fmt.Errorf("执行机器缺少 Node.js，无法启动 Playwright MCP")
+	}
+	root := RuntimeCLIDir()
+	if root == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return "", fmt.Errorf("无法确定 Playwright MCP 缓存目录：%w", err)
+		}
+		root = filepath.Join(cache, "agentflow", "runtime-cli")
+	}
+	spec := onDemandCLI{
+		Engine: playwrightMCPBinary + "-" + playwrightMCPVersion, Binary: playwrightMCPBinary,
+		Package: "@playwright/mcp@" + playwrightMCPVersion, IgnoreScripts: true,
+	}
+	// Both sides of a parallel run need the same executable. Prepare it
+	// once, before handing stdio setup to the provider CLI.
+	hostBrowserMCPInstallMu.Lock()
+	defer hostBrowserMCPInstallMu.Unlock()
+	path := filepath.Join(root, spec.Engine, "current", "node_modules", ".bin", spec.Binary)
+	if fileIsExecutable(path) {
+		return path, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	installed, err := installNPMCLIIn(ctx, root, spec)
+	if err != nil {
+		return "", fmt.Errorf("Playwright MCP 依赖准备失败：%w", err)
+	}
+	return installed, nil
 }
 
 func waitDevToolsActivePort(ctx context.Context, profile string, exited <-chan struct{}) (int, string, error) {

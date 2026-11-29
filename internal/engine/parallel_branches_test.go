@@ -1,7 +1,12 @@
 package engine
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,6 +146,82 @@ func TestWaitingBranchDoesNotStopRunningSibling(t *testing.T) {
 		t.Fatalf("after-slow = %s", got.Nodes["after-slow"].Status)
 	}
 	if err := e.Approve(run.ID, "gate", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, s, run.ID, "succeeded")
+}
+
+func TestRetryWaitingNodeWhileParallelSiblingRuns(t *testing.T) {
+	t.Run("single process", func(t *testing.T) { testRetryWaitingNodeWhileParallelSiblingRuns(t, false) })
+	t.Run("split API and worker", func(t *testing.T) { testRetryWaitingNodeWhileParallelSiblingRuns(t, true) })
+}
+
+func testRetryWaitingNodeWhileParallelSiblingRuns(t *testing.T, split bool) {
+	t.Helper()
+	release := filepath.Join(t.TempDir(), "release-frontend")
+	wf := domain.WorkflowDefinition{ID: "parallel-review-retry", Name: "parallel review retry", SandboxProfileID: "local",
+		Nodes: []domain.WorkflowNode{
+			scriptNode("backend", "true"),
+			{ID: "backend-review", Name: "backend review", Type: "approval", MaxAttempts: 1},
+			scriptNode("frontend", "while [ ! -f "+strconv.Quote(release)+" ]; do sleep 0.05; done"),
+			scriptNode("join", "true"),
+		},
+		Edges: []domain.WorkflowEdge{edge("backend", "backend-review"), edge("backend-review", "join"), edge("frontend", "join")},
+	}
+	e, s := parallelTestEngine(t, wf)
+	defer os.WriteFile(release, nil, 0600)
+	control := e
+	if split {
+		const token = "test-control-token"
+		e.ConfigureExecution("parallel-worker", "worker-host", time.Minute, true)
+		e.ConfigureControl(ControlConfig{Token: token})
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /internal/runs/{id}/retry-node", e.HandleNodeRetry)
+		server := httptest.NewServer(mux)
+		t.Cleanup(server.Close)
+		if err := s.HeartbeatEngineInstance(repo.EngineInstance{
+			InstanceID: "parallel-worker", Role: "worker", ControlURL: server.URL,
+		}, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		control = New(s, e.sandboxes)
+		control.ConfigureExecution("parallel-api", "api-host", time.Minute, false)
+		control.ConfigureControl(ControlConfig{Token: token})
+	}
+	run, err := e.Start(wf.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := waitRun(t, s, run.ID, 30*time.Second, func(r domain.Run) bool {
+		return r.Nodes["backend-review"].Status == "waiting_approval" && r.Nodes["frontend"].Status == "running"
+	})
+	if err := control.Retry(run.ID, "", "", ""); err == nil || !strings.Contains(err.Error(), "still active") {
+		t.Fatalf("implicit run retry error = %v, want still active", err)
+	}
+	if err := control.Retry(run.ID, "backend-review", "retry review", "recheck the mode handoff",
+		NodeExpectation{NodeID: "backend-review", Status: "waiting_approval", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	after := waitRun(t, s, run.ID, 30*time.Second, func(r domain.Run) bool {
+		review := r.Nodes["backend-review"]
+		return review.Status == "waiting_approval" && review.Attempt == 2
+	})
+	frontend := after.Nodes["frontend"]
+	if frontend.Status != "running" || frontend.Attempt != 1 || !frontend.StartedAt.Equal(before.Nodes["frontend"].StartedAt) {
+		t.Fatalf("parallel branch changed during retry: %+v", frontend)
+	}
+	if after.OwnerInstanceID != before.OwnerInstanceID || after.Generation != before.Generation {
+		t.Fatalf("retry changed scheduler lease: %q/%d -> %q/%d",
+			before.OwnerInstanceID, before.Generation, after.OwnerInstanceID, after.Generation)
+	}
+	if after.Nodes["backend"].Attempt != 1 || after.Nodes["join"].Status != "pending" || after.HumanContext != "recheck the mode handoff" {
+		t.Fatalf("unexpected retry state: upstream attempt=%d join=%s context=%q",
+			after.Nodes["backend"].Attempt, after.Nodes["join"].Status, after.HumanContext)
+	}
+	if err := e.Approve(run.ID, "backend-review", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, s, run.ID, "succeeded")

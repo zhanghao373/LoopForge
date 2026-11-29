@@ -2,6 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, settle } from '../lib/load-app.mjs';
 
+test('MCP startup warnings show a readable summary and keep the raw log', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const raw = 'WARN codex_mcp::rmcp_client: MCP server startup failed server_name="agentflow-browser" error=handshaking with MCP server failed: connection closed: initialize response';
+  const event = { category: 'process', name: 'process.stderr', nodeId: 'frontend-implement', message: raw };
+  const holder = app.document.createElement('div');
+  holder.innerHTML = app.evaluate(`telemetryItemHTML(${JSON.stringify(event)})`);
+  assert.match(holder.querySelector('.telemetry-category').textContent, /警告/);
+  assert.match(holder.querySelector('p').textContent, /Agent 浏览器 · 初始化时连接已关闭/);
+  assert.equal(holder.querySelector('details').open, false);
+  assert.equal(holder.querySelector('details pre').textContent, raw);
+});
+
 test('run detail loads logs, telemetry, preview, workspace, evaluation, and child runs', async (t) => {
   const app = await loadApp();
   t.after(app.close);
@@ -207,6 +220,45 @@ function renderActivityFixture(app) {
     renderRunDetail(state.activeRun);
   `);
 }
+
+test('workspace keeps its browsing context through run updates and tab switches', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.router.get('/api/runs/run-1/workspace', { available: true });
+  renderActivityFixture(app);
+
+  const clickTab = (tab) => app.document.querySelector(`#runDetail [data-run-tab="${tab}"]`).click();
+  const getFrame = () => app.document.querySelector('#runDetail [data-vscode-frame]');
+  clickTab('workspace');
+  await settle(3);
+  const frame = getFrame();
+  assert.ok(frame);
+  const ideWindow = frame.contentWindow;
+  const assertSameIDE = () => {
+    assert.equal(getFrame(), frame, 'the workspace must reuse its iframe');
+    assert.equal(frame.contentWindow === ideWindow, true, 'the iframe must stay connected');
+  };
+
+  app.evaluate(`startLiveRun(state.activeRun.id)`);
+  const stream = app.evaluate('state.runStream');
+  stream.emit({ run: { id: 'run-1', status: 'running', pauseRequested: true } }, 'run');
+  assert.match(app.document.querySelector('#runDetail .run-header-main .status').textContent, /已暂停/);
+  assertSameIDE();
+
+  clickTab('logs');
+  assert.equal(frame.closest('[data-run-pane]').hidden, true);
+  stream.emit({ run: { id: 'run-1', status: 'running', pauseRequested: false } }, 'run');
+  clickTab('workspace');
+  app.evaluate('renderWorkspacePane(state.activeRun)');
+  assert.equal(frame.closest('[data-run-pane]').hidden, false);
+  assertSameIDE();
+
+  app.router.get('/api/runs/run-1/workspace', { available: false, reason: '工作区已回收' });
+  stream.emit({ run: { id: 'run-1', status: 'succeeded', workspaceCleanedAt: '2026-10-21T10:06:00Z' } }, 'run');
+  await settle(3);
+  assert.equal(getFrame(), null);
+  assert.match(app.document.querySelector('#runDetail [data-run-pane="workspace"]').textContent, /工作区已回收/);
+});
 
 /** 同时检查活动文字与节点状态的动态反馈。 */
 function assertInspectorMotion(app, active, message) {

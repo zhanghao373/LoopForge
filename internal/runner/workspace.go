@@ -484,7 +484,7 @@ func runnerWorkspaceTreeSkipped(rel string, entry fs.DirEntry) bool {
 		return false
 	}
 	switch strings.ToLower(entry.Name()) {
-	case ".agentflow", "node_modules", ".cache", "vendor":
+	case ".agentflow", "node_modules", ".cache", "vendor", ".pnpm-store", ".next", ".venv":
 		return true
 	}
 	return false
@@ -691,9 +691,15 @@ func runnerCollectWorkspaceChanges(ctx context.Context, root string, repositorie
 		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
 			continue
 		}
-		out, err := exec.CommandContext(ctx, "git", "--no-optional-locks", "-C", repository.path, "status", "--porcelain=v1", "-z", "--untracked-files=all").Output()
+		out, err := exec.CommandContext(ctx, "git", "--no-optional-locks", "-C", repository.path, "status", "--porcelain=v1", "-z", "--untracked-files=no").Output()
 		if err != nil {
 			return changes, "Git 状态读取失败"
+		}
+		add := func(path, index, worktree string) {
+			path = filepath.ToSlash(filepath.Join(repository.label, path))
+			if !runnerWorkspacePathSensitive(path) {
+				changes = append(changes, runnerWorkspaceChange{Path: path, Repository: runnerGitRepositoryName(repository.label), Index: index, Worktree: worktree})
+			}
 		}
 		items := bytes.Split(out, []byte{0})
 		for i := 0; i < len(items); i++ {
@@ -701,21 +707,37 @@ func runnerCollectWorkspaceChanges(ctx context.Context, root string, repositorie
 			if len(item) < 4 {
 				continue
 			}
-			path := string(item[3:])
-			if runnerWorkspacePathSensitive(filepath.ToSlash(filepath.Join(repository.label, path))) {
-				continue
-			}
-			changes = append(changes, runnerWorkspaceChange{Path: filepath.ToSlash(filepath.Join(repository.label, path)), Repository: runnerGitRepositoryName(repository.label), Index: string(item[0]), Worktree: string(item[1])})
+			add(string(item[3:]), string(item[0]), string(item[1]))
 			if item[0] == 'R' || item[0] == 'C' || item[1] == 'R' || item[1] == 'C' {
 				i++
 			}
+		}
+		untracked, err := runnerListUntrackedWorkspaceFiles(ctx, repository.path)
+		if err != nil {
+			return changes, "Git 状态读取失败"
+		}
+		for _, path := range untracked {
+			add(string(path), "?", "?")
 		}
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	return changes, ""
 }
 
-func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string) (string, bool, error) {
+func runnerListUntrackedWorkspaceFiles(ctx context.Context, root string) ([][]byte, error) {
+	// Prune tool caches before Git walks them and preserve changes to tracked files.
+	out, err := exec.CommandContext(ctx, "git", "--no-optional-locks", "-C", root,
+		"ls-files", "--others", "--exclude-standard",
+		"--exclude=.pnpm-store/", "--exclude=.next/", "--exclude=.venv/", "-z",
+	).Output()
+	if err != nil {
+		return nil, err
+	}
+	paths := bytes.Split(out, []byte{0})
+	return paths[:len(paths)-1], nil
+}
+
+func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string, base ...string) (string, bool, error) {
 	raw = strings.TrimSpace(raw)
 	if raw != "" {
 		if _, _, err := runnerResolveWorkspacePath(root, raw, false); err != nil {

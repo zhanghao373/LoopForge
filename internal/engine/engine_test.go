@@ -1563,6 +1563,17 @@ func TestSubmitReworkBudgetExhaustedWaitsForHuman(t *testing.T) {
 	if !strings.Contains(review.Error, "返工次数已用尽") || !strings.Contains(review.Error, "MaxReworks=1") {
 		t.Fatalf("budget-exhausted rework must explain itself: %q", review.Error)
 	}
+	if err := e.Retry(run.ID, "review", "recheck the review", "",
+		NodeExpectation{NodeID: "review", Status: review.Status, Attempt: review.Attempt, ReworkCount: review.ReworkCount}); err != nil {
+		t.Fatal(err)
+	}
+	retried := waitRun(t, s, run.ID, 20*time.Second, func(r domain.Run) bool {
+		n := r.Nodes["review"]
+		return r.Status == "waiting" && n.Status == "waiting_approval" && n.Attempt == review.Attempt+1
+	})
+	if repair := retried.Nodes["repair"]; repair.ReworkCount != 1 || repair.Attempt != current.Nodes["repair"].Attempt {
+		t.Fatalf("manual retry changed the exhausted upstream rework budget: %+v", repair)
+	}
 	// A human approval accepts the upstream output and completes the run.
 	if err := e.Approve(run.ID, "review", ""); err != nil {
 		t.Fatal(err)

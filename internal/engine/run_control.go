@@ -189,6 +189,34 @@ func (e *Engine) HandleRunInterrupt(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]bool{"interrupted": e.Interrupt(runID)})
 }
 
+type nodeRetryRequest struct {
+	Expected NodeExpectation `json:"expected"`
+	Reason   string          `json:"reason"`
+	Context  string          `json:"context"`
+}
+
+// HandleNodeRetry applies a live branch retry on the worker that owns its lease.
+func (e *Engine) HandleNodeRetry(w http.ResponseWriter, r *http.Request) {
+	if !e.ServiceTokenOK(r.Header.Get(controlTokenHeader)) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req nodeRetryRequest
+	// Allow the API's 2 MiB decision body to grow when encoded for the relay.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil ||
+		req.Expected.NodeID == "" || req.Expected.Status != "waiting_approval" {
+		http.Error(w, "invalid node retry", http.StatusBadRequest)
+		return
+	}
+	runID := r.PathValue("id")
+	if err := e.retryContext(r.Context(), runID, req.Expected.NodeID, req.Reason, req.Context, "", req.Expected); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	e.resumeParentAfterChildRecoveryContext(r.Context(), runID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (e *Engine) controlTokenOK(got string) bool {
 	e.mu.Lock()
 	want := e.controlToken
