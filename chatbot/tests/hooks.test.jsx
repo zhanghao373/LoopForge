@@ -98,6 +98,48 @@ describe("conversation hooks", () => {
     localStorage.removeItem("loopforge.assistant.executor");
   });
 
+  test.each([["codebuddy", "codex"], ["cursor", "cursor"]])(
+    "opens a model-less SOP review with the allowed personal CLI when the preference is %s",
+    async (preference, expected) => {
+      const key = "loopforge.assistant.executor";
+      const previous = localStorage.getItem(key);
+      localStorage.setItem(key, preference);
+      const id = "sop-review-example";
+      history.replaceState({}, "", `/?session=${id}`);
+      const target = { pool: "runner", runnerId: "mac" };
+      const original = apiMock.getMockImplementation();
+      apiMock.mockImplementation((path, options) => {
+        if (path === "/api/assistant/models") return Promise.resolve({
+          personalExecutors: true, default: "codex:default",
+          engines: [{ id: "codex" }, { id: "cursor" }],
+          models: ["codex", "cursor"].map(engine => ({ id: `${engine}:default`, engine })),
+        });
+        if (path === "/api/auth/current") return Promise.resolve({ user: { id: 1, loginName: "tester" } });
+        if (path === "/api/users") return Promise.resolve([{ id: 1, loginName: "tester" }]);
+        if (path === `/api/assistant/sessions/${id}`) return Promise.resolve({
+          id, reviewNodeId: "review", runId: "run-spec", projectId: "p1", executionTarget: target, messages: [],
+        });
+        return original(path, options);
+      });
+      let mounted;
+      try {
+        mounted = renderHook(() => useChat());
+        await waitFor(() => expect(mounted.result.current.session?.id).toBe(id));
+        expect(mounted.result.current.executor).toBe(expected);
+        expect(mounted.result.current.model).toBe(`${expected}:default`);
+        await act(() => mounted.result.current.send({ text: "检查当前草稿" }));
+        expect(writeMock).toHaveBeenCalledWith("/api/assistant/generations", expect.objectContaining({
+          sessionId: id, executor: expected, model: `${expected}:default`, executionTarget: target,
+        }));
+      } finally {
+        mounted?.unmount();
+        apiMock.mockImplementation(original);
+        if (previous === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previous);
+      }
+    },
+  );
+
   test("without an own key chat is limited to the administrator's shared models", async () => {
     localStorage.removeItem("loopforge.assistant.executor");
     const original = apiMock.getMockImplementation();

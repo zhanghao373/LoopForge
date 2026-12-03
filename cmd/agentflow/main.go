@@ -390,6 +390,7 @@ func workerHandler(e *engine.Engine) http.Handler {
 	mux.HandleFunc("POST /internal/runs/{id}/interrupt", e.HandleRunInterrupt)
 	mux.HandleFunc("POST /internal/runs/{id}/guide-node", e.HandleNodeGuidance)
 	mux.HandleFunc("POST /internal/runs/{id}/retry-node", e.HandleNodeRetry)
+	mux.HandleFunc("POST /internal/runs/{id}/code-review", e.HandleCodeReviewControl)
 	mux.HandleFunc("POST /internal/workspace-checkpoint", e.HandleWorkspaceCheckpoint)
 	return mux
 }

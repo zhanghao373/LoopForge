@@ -59,7 +59,7 @@ func (h *assistantHandlers) assistantLocalLogin(actorID int64, target *domain.As
 	}
 	engine, _ := assistantModelEngine(model)
 	switch engine {
-	case assistantEngineCodex, assistantEngineClaude, runtime.AgentCLICursor:
+	case assistantEngineCodex, assistantEngineClaude, runtime.AgentCLICursor, runtime.AgentCLIAntigravity:
 	default:
 		return false, nil
 	}

@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -22,13 +23,35 @@ func LocalSourceSelection(single string, multiple []string) []string {
 }
 
 // LocalSourceDirectories maps selected directories to the paths users and
-// scripts see in the run. Multiple inputs share one Git baseline at the root.
+// scripts see in the run.
 func LocalSourceDirectories(sources []string) []string {
+	return localSourceDirectories(sources, false)
+}
+
+func (inv RunnerInvocation) SourceDirectories() []string {
+	return localSourceDirectories(LocalSourceSelection(inv.LocalSourcePath, inv.LocalSourcePaths), inv.LocalBranchDelivery)
+}
+
+const LocalBranchDeliveryNode = "local-branch-delivery"
+const LocalBranchApprovalNode = "accept"
+
+func (wf WorkflowDefinition) SupportsLocalBranchDelivery() bool {
+	accepted, delivery := false, false
+	for _, node := range wf.Nodes {
+		accepted = accepted || node.ID == LocalBranchApprovalNode && node.Type == "approval"
+		delivery = delivery || node.ID == "delivery"
+	}
+	return accepted && delivery
+}
+
+func localSourceDirectories(sources []string, separate bool) []string {
 	switch len(sources) {
 	case 0:
 		return nil
 	case 1:
-		return []string{"."}
+		if !separate {
+			return []string{"."}
+		}
 	}
 	directories := make([]string, 0, len(sources))
 	used := make(map[string]bool, len(sources))
@@ -52,4 +75,33 @@ func LocalSourceDirectories(sources []string) []string {
 		directories = append(directories, path.Join("sources", name))
 	}
 	return directories
+}
+
+// LocalSourceLaunchGroups returns the implementation and review sides selected
+// for this launch after disabled nodes have been removed.
+func (wf WorkflowDefinition) LocalSourceLaunchGroups() []string {
+	var groups []string
+	for _, group := range []string{"backend", "frontend"} {
+		for _, node := range wf.Nodes {
+			if node.LaunchGroup == group && (node.Type == "agent" || node.Type == "script") {
+				groups = append(groups, group)
+				break
+			}
+		}
+	}
+	return groups
+}
+
+func LocalSourceDeliveryDirectories(directories []string, bindings map[string]string) []string {
+	if len(bindings) == 0 {
+		return directories
+	}
+	bound := []string{bindings["backend"], bindings["frontend"]}
+	var selected []string
+	for _, directory := range directories {
+		if slices.Contains(bound, directory) {
+			selected = append(selected, directory)
+		}
+	}
+	return selected
 }

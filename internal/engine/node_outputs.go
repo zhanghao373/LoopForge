@@ -173,7 +173,7 @@ func runnerArtifactInputs(wf domain.WorkflowDefinition, node domain.WorkflowNode
 	}
 	var manifest strings.Builder
 	var files []domain.RunnerInputFile
-	for _, artifact := range latestInputArtifacts(run.Artifacts, sources, ancestors(wf, node.ID)) {
+	for _, artifact := range latestInputArtifacts(localSOPArtifactInputs(run, run.Artifacts), sources, ancestors(wf, node.ID)) {
 		if artifact.Name == "repository-patch" {
 			if !sources[artifact.NodeID] {
 				continue
@@ -187,6 +187,5 @@ func runnerArtifactInputs(wf domain.WorkflowDefinition, node domain.WorkflowNode
 	}
 	handoffManifest, handoffFiles := sopHandoffInputs(run)
 	manifest.WriteString(handoffManifest)
-	files = append(files, handoffFiles...)
-	return strings.TrimSpace(manifest.String()), files
+	return strings.TrimSpace(manifest.String()), append(files, handoffFiles...)
 }

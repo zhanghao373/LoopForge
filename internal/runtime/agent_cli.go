@@ -86,8 +86,10 @@ type AgentCLIOptions struct {
 	// SystemPromptFile is the system prompt path as the process sees it
 	// (relative paths resolve against the working directory).
 	SystemPromptFile string
-	// ReadOnly is AgentCLICommandOptions.Chat.
-	ReadOnly bool
+	// ReadOnly limits native tools in platform chat. ReviewOnly also blocks
+	// tool calls for an isolated Verifier invocation.
+	ReadOnly   bool
+	ReviewOnly bool `json:",omitempty"`
 }
 
 // agentCLIKeyEnv holds the user's key for CLIs whose configuration names

@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 const SelectableWorkflowNodesTag = "selectable-nodes"
@@ -62,6 +63,11 @@ func (w WorkflowDefinition) SelectNodes(disabledIDs []string) (WorkflowDefinitio
 				}
 				node.Verification = &NodeVerification{Verifiers: refs}
 			}
+		}
+		if len(node.ReworkTargets) > 0 {
+			node.ReworkTargets = slices.DeleteFunc(slices.Clone(node.ReworkTargets), func(id string) bool {
+				return disabled[id]
+			})
 		}
 		selected.Nodes = append(selected.Nodes, node)
 	}
@@ -127,4 +133,42 @@ func (w WorkflowDefinition) RequiresSourceCode() bool {
 	return slices.ContainsFunc(w.Requirements, func(requirement WorkflowRequirement) bool {
 		return requirement.Key == "source-code"
 	})
+}
+
+func (w WorkflowDefinition) ValidateReworkTargets() error {
+	incoming := make(map[string][]string)
+	for _, edge := range w.Edges {
+		incoming[edge.Target] = append(incoming[edge.Target], edge.Source)
+	}
+	nodes := make(map[string]WorkflowNode, len(w.Nodes))
+	for _, node := range w.Nodes {
+		nodes[node.ID] = node
+	}
+	for _, node := range w.Nodes {
+		if len(node.ReworkTargets) == 0 {
+			continue
+		}
+		if node.Type != "agent" || node.RejectTo != "" || node.OnFailure == "reject" || len(node.ReworkTargets) > 10 {
+			return fmt.Errorf("节点 %s 的可选返工目标只能配置在 Agent 节点，最多 10 个，不能与固定打回同时使用", node.ID)
+		}
+		ancestors := map[string]bool{node.ID: true}
+		var visit func(string)
+		visit = func(id string) {
+			for _, source := range incoming[id] {
+				if !ancestors[source] {
+					ancestors[source] = true
+					visit(source)
+				}
+			}
+		}
+		visit(node.ID)
+		delete(ancestors, node.ID)
+		for _, target := range node.ReworkTargets {
+			if !ancestors[target] || nodes[target].Type != "agent" || len(target) > 200 || target != strings.TrimSpace(target) {
+				return fmt.Errorf("节点 %s 的返工目标 %q 必须是不同的上游 Agent 节点", node.ID, target)
+			}
+			delete(ancestors, target)
+		}
+	}
+	return nil
 }

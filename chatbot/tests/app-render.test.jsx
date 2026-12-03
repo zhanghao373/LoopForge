@@ -59,9 +59,10 @@ vi.mock("../src/useChat.js", () => ({ useChat: () => chat }));
 vi.mock("../src/useLocalConversations.js", () => ({
   useLocalConversations: (value) => value,
 }));
+const runFixtures = vi.hoisted(() => ({ rows: [] }));
 vi.mock("../src/runs.js", async (original) => ({
   ...(await original()),
-  useConversationRuns: () => [],
+  useConversationRuns: () => runFixtures.rows,
 }));
 vi.mock("mermaid", () => ({
   default: { initialize: vi.fn(), render: vi.fn(async () => ({ svg: "<svg />" })) },
@@ -70,6 +71,32 @@ vi.mock("mermaid", () => ({
 import App from "../src/App.jsx";
 
 describe("App", () => {
+  test("uses the SOP workspace and opens its review document beside the chat", () => {
+    const previous = { ...chat };
+    const path = "review-artifacts/current/interface-contract.md";
+    const session = { id: "sop-review-1", runId: "run-spec", reviewNodeId: "review", runtimeMode: "workspace", messages: [] };
+    Object.assign(chat, { activeId: session.id, session });
+    runFixtures.rows = [{ id: session.runId, status: "waiting", nodes: {
+      review: { status: "waiting_approval", approvalReview: { sessionId: session.id, files: [{ path }] } },
+    } }];
+    let view;
+    try {
+      view = render(<App />);
+      const region = screen.getByRole("region", { name: "审核工作区" });
+      const editor = within(region).getByLabelText("VS Code");
+      const url = new URL(editor.src);
+      expect(url.searchParams.get("run")).toBe("run-spec");
+      expect(url.searchParams.get("file")).toBe(path);
+      expect(screen.getByRole("button", { name: "发送消息" })).toBeInTheDocument();
+      runFixtures.rows[0] = { ...runFixtures.rows[0], status: "running" };
+      view.rerender(<App />);
+      expect(screen.queryByRole("region", { name: "审核工作区" })).not.toBeInTheDocument();
+    } finally {
+      view?.unmount();
+      runFixtures.rows = [];
+      Object.assign(chat, previous);
+    }
+  });
   test("pauses without showing an intermediate stopping state", () => {
     const previous = { ...chat };
     Object.assign(chat, { activeId: "stopping-chat", busy: true, stopping: true,
@@ -508,9 +535,11 @@ describe("App", () => {
     chat.executor = "codex";
     view.rerender(<App />);
     expect(screen.getByRole("button", { name: "思考强度" })).toBeInTheDocument();
-    // A saved reply locks the CLI: the switch leaves the composer and the
-    // title shows which CLI this conversation uses.
+    // Between turns, the CLI switch stays available for cross-CLI relay and
+    // header exposes 1-click cross-review; while generating, CLI switch hides.
+    chat.send = vi.fn().mockResolvedValue(true);
     Object.assign(chat, {
+      activeId: "s1",
       session: {
         id: "s1",
         title: "已开始",
@@ -519,10 +548,18 @@ describe("App", () => {
       },
     });
     view.rerender(<App />);
-    expect(screen.queryByRole("button", { name: "CLI" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "CLI" })).toBeInTheDocument();
     expect(document.querySelector(".conversation-engine")).toHaveTextContent("Codex");
-    // The first reply, still running, locks it the same way.
+    const crossBtn = screen.getByRole("button", { name: "交叉审查" });
+    crossBtn.getBoundingClientRect = () => ({ top: 10, bottom: 30, left: 500, right: 600, width: 100, height: 20 });
+    await user.click(crossBtn);
+    fireEvent.click(screen.getByRole("option", { name: /用 Pi 交叉审查/ }));
+    expect(chat.send).toHaveBeenCalledWith(
+      expect.objectContaining({ executorOverride: "pi" }),
+    );
+    // While a reply is actively running, the CLI switch hides.
     Object.assign(chat, {
+      activeId: "s2",
       busy: true,
       executor: "codebuddy",
       session: { id: "s2", title: "生成中", executor: "codebuddy", messages: [] },

@@ -80,7 +80,7 @@ func (h *assistantHandlers) conversationExecutor(s *AgentToolSession, root strin
 			if run.ExecutionContext.ExecutionRunnerID != s.ExecutionRunnerID {
 				return "", fmt.Errorf("工作区与会话不在同一执行机器")
 			}
-			if !run.IsWorkspace() && !sopStopped(run) {
+			if s.ReviewNodeID == "" && !run.IsWorkspace() && !sopStopped(run) {
 				return "", fmt.Errorf("SOP 正在执行，请先暂停后接管工作区")
 			}
 			var err error
@@ -88,6 +88,12 @@ func (h *assistantHandlers) conversationExecutor(s *AgentToolSession, root strin
 				ctx, err = s.workspaceTurn.lease(ctx, runID)
 				if err != nil {
 					return "", err
+				}
+			}
+			if s.ReviewNodeID != "" {
+				current, found := h.repo.RunState(runID)
+				if !found || current.ActiveApprovalReview(s.ReviewNodeID, s.ChatSessionID) == nil {
+					return "", fmt.Errorf("本轮审核已结束，请从最新的审核卡进入")
 				}
 			}
 			request, err = h.engine.TrustedWorkspaceRequest(runID, request)

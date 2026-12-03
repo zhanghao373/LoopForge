@@ -271,6 +271,9 @@ func tapdInnerToolAllowed(mode AgentToolMode, name string) bool {
 
 func (h *agentToolGateway) buildCatalog(ctx context.Context, session *AgentToolSession) []agentToolDescriptor {
 	if session != nil && session.RuntimeMode == domain.AssistantModeWorkspace {
+		if session.ReviewNodeID != "" {
+			return nil
+		}
 		out := workspaceIntegrationCatalog(session)
 		for i, tool := range out {
 			if tool.Name == "workbench_workspace_open" {

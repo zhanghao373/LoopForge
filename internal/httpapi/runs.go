@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"fmt"
+	"mime"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -290,7 +292,11 @@ func (h *runsHandlers) run(c *gin.Context) {
 			return
 		}
 		c.Header("Content-Type", artifact.MediaType+"; charset=utf-8")
-		c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", artifact.Name+artifactExtension(artifact.MediaType)))
+		disposition := "inline"
+		if c.Query("download") == "1" {
+			disposition = "attachment"
+		}
+		c.Header("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": archivedArtifactFilename(artifact)}))
 		c.Header("ETag", `"`+artifact.SHA256+`"`)
 		_, _ = c.Writer.Write([]byte(artifact.Content))
 	case "/api/runs/:id/approve":
@@ -381,6 +387,14 @@ func artifactExtension(mediaType string) string {
 	return ".txt"
 }
 
+func archivedArtifactFilename(artifact domain.Artifact) string {
+	filename := path.Base(artifact.Path)
+	if filename == "." || filename == "/" {
+		filename = "artifact" + artifactExtension(artifact.MediaType)
+	}
+	return filename
+}
+
 func runSummaries(runs []domain.Run) []domain.Run {
 	for i := range runs {
 		runs[i] = publicRun(runs[i], true)
@@ -412,6 +426,7 @@ func publicRun(run domain.Run, summary bool) domain.Run {
 	}
 	run.ExecutionContext.LocalSourcePath = ""
 	run.ExecutionContext.LocalSourcePaths = nil
+	run.ExecutionContext.LocalSourceGroups = nil
 	run.Input = gitwork.Redact(run.Input)
 	newNodes := make(map[string]*domain.NodeRun, len(run.Nodes))
 	for k, n := range run.Nodes {
@@ -492,6 +507,7 @@ func slimWorkflowSnapshot(wf domain.WorkflowDefinition) domain.WorkflowDefinitio
 	for i, n := range wf.Nodes {
 		n.Script = ""
 		n.Command = ""
+		n.TaskPrompt = wf.ApprovalInstructions(n)
 		nodes[i] = n
 	}
 	wf.Nodes = nodes

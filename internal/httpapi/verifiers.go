@@ -128,12 +128,8 @@ func (h *assistantHandlers) reviewVerifier(ctx context.Context, run domain.Run, 
 	if err != nil {
 		return engine.VerifierVerdict{}, err
 	}
-	modelEngine := assistantEngineCodex
-	if review.ExecutorID == "claude-code" {
-		modelEngine = assistantEngineClaude
-	}
 	text, _, err := runAssistantCLI(ctx, assistantCLIRequest{
-		Executor: review.ExecutorID, Model: modelEngine + ":" + review.Model, SessionRoot: root, ReviewOnly: true,
+		Executor: review.ExecutorID, Model: review.ExecutorID + ":" + review.Model, SessionRoot: root, ReviewOnly: true,
 		SystemPrompt: verifierModelPolicy + "\n\n验收标准\n" + redactAgentToolResult(review.Instructions, user),
 		Prompt:       redactAgentToolResult(string(data), user),
 	}, user, nil)

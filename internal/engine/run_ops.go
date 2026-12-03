@@ -167,6 +167,47 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	if n == nil || n.Status != "waiting_approval" {
 		return fmt.Errorf("node is not waiting for approval")
 	}
+	if suggestedRework(workflowForRun(e.repo, r), nodeID, n) != nil {
+		return fmt.Errorf("此节点有待确认的返工建议，请确认退回开发节点或重新运行联调")
+	}
+	canReadOutputs := r.ApprovalReviewWaiting(nodeID) && !sharesWorkspace(r) && approvalWorkspaceSupported(r)
+	if n.ApprovalReview != nil && !canReadOutputs {
+		return fmt.Errorf("审核工作区当前不可提交")
+	}
+	var reviewFiles []approvalWorkspaceFile
+	if canReadOutputs {
+		reviewFiles = approvalWorkspaceFiles(r, nodeID)
+	}
+	wf := workflowForRun(e.repo, r)
+	var approvedNodeDef domain.WorkflowNode
+	for _, candidate := range wf.Nodes {
+		if candidate.ID == nodeID {
+			approvedNodeDef = candidate
+			break
+		}
+	}
+	if approvedNodeDef.IsCodeReview() {
+		if err := e.finalizeCodeReviewApproval(&r, wf, approvedNodeDef, n, humanContext, &expected); err != nil {
+			return err
+		}
+	} else if n.ApprovalReview != nil || len(reviewFiles) != 0 {
+		token, err := e.BeginConversationWorkspaceUse(runID)
+		if err != nil {
+			return fmt.Errorf("请等待 AI 交互结束后再确认：%w", err)
+		}
+		defer func() { _ = e.repo.FinishWorkspaceUse(runID, token, time.Now().UTC(), nil, "") }()
+		if latest, ok := e.repo.RunState(runID); !ok || latest.Revision != r.Revision {
+			return fmt.Errorf("审核状态已变化，请刷新后重试")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if err = e.publishApprovalReview(ctx, &r, nodeID, reviewFiles); err != nil {
+			return err
+		}
+		if len(expected) == 0 {
+			expected = []NodeExpectation{{NodeID: nodeID, Status: n.Status, Attempt: n.Attempt, ReworkCount: n.ReworkCount}}
+		}
+	}
 	n.Status = "succeeded"
 	n.FinishedAt = time.Now().UTC()
 	note := recordHumanContext(&r, nodeID, "人工批准继续", humanContext)
@@ -295,6 +336,20 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 		return err
 	}
 	wf := workflowForRun(e.repo, r)
+	if req.UseSuggestedTargets {
+		result := suggestedRework(wf, req.NodeID, r.Nodes[req.NodeID])
+		if result == nil || req.TargetID != "" {
+			return fmt.Errorf("当前节点没有可确认的返工建议")
+		}
+		for _, target := range result.ReworkTargets {
+			if r.Nodes[target] == nil {
+				return fmt.Errorf("返工节点 %s 在本次运行中不可用", target)
+			}
+		}
+		reason := "人工确认联调返工：" + result.Reason
+		feedback := recordHumanContext(&r, req.NodeID, reworkFeedback(result), req.Context)
+		return e.rejectNodes(&r, wf, req.NodeID, result.ReworkTargets, req.NodeID, feedback, reason, expected...)
+	}
 	target := req.TargetID
 	if target == "" {
 		for _, n := range wf.Nodes {
@@ -310,13 +365,42 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 		return fmt.Errorf("reject target not found")
 	}
 	for _, n := range wf.Nodes {
-		if n.ID == req.NodeID && n.MaxReworks > 0 && r.Nodes[target].ReworkCount >= n.MaxReworks {
+		if n.ID == req.NodeID && n.MaxReworks > 0 && fixedReworkCount(r.Nodes[target]) >= n.MaxReworks {
 			return fmt.Errorf("rework limit reached")
 		}
 	}
-	reset := descendants(wf, target)
-	reset[target] = true
-	overlayLatestNodeBindings(e.repo, &r, reset)
+	feedback := recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
+	return e.rejectNodes(&r, wf, req.NodeID, []string{target}, "", feedback, req.Reason, expected...)
+}
+
+func (e *Engine) rejectNodes(r *domain.Run, wf domain.WorkflowDefinition, source string, targets []string, budgetGate, feedback, reason string, expected ...NodeExpectation) error {
+	reset := reworkNodes(wf, targets)
+	if budgetGate == "" {
+		overlayLatestNodeBindings(e.repo, r, reset)
+	}
+	stale, interrupted := resetReworkNodes(r, reset, targets, budgetGate, feedback)
+	e.recordRework(r, source, targets, reason)
+	r.Status = "running"
+	if err := e.persistControlDecision(r.ID, *r, expected...); err != nil {
+		return err
+	}
+	e.cancelLiveChildRuns(stale)
+	e.cancelNodeExecutions(r.ID, interrupted)
+	return nil
+}
+
+func reworkNodes(wf domain.WorkflowDefinition, targets []string) map[string]bool {
+	reset := make(map[string]bool)
+	for _, target := range targets {
+		reset[target] = true
+		for id := range descendants(wf, target) {
+			reset[id] = true
+		}
+	}
+	return reset
+}
+
+func resetReworkNodes(r *domain.Run, reset map[string]bool, targets []string, budgetGate, feedback string) ([]string, map[string]bool) {
 	var stale []string
 	interrupted := map[string]bool{}
 	for id := range reset {
@@ -334,23 +418,50 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 			nr.Output = ""
 			nr.ChildRunID = ""
 			nr.FinishedAt = time.Time{}
-			if id == target {
-				nr.ReworkCount++
-				nr.Feedback = recordHumanContext(&r, req.NodeID, req.Reason, req.Context)
-			} else {
-				nr.Feedback = ""
-			}
+			nr.Feedback = ""
 		}
 	}
-	e.event(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, req.Reason))
-	appendControlTelemetry(&r, req.NodeID, "gate.rejected", fmt.Sprintf("打回到 %s：%s", target, req.Reason))
-	r.Status = "running"
-	e.cancelLiveChildRuns(stale)
-	if err := e.persistControlDecision(runID, r, expected...); err != nil {
-		return err
+	for _, target := range targets {
+		nr := r.Nodes[target]
+		nr.ReworkCount++
+		if budgetGate != "" {
+			if nr.ReworksByGate == nil {
+				nr.ReworksByGate = make(map[string]int)
+			}
+			nr.ReworksByGate[budgetGate]++
+		}
+		nr.Feedback = feedback
 	}
-	e.cancelNodeExecutions(runID, interrupted)
+	return stale, interrupted
+}
+
+func fixedReworkCount(n *domain.NodeRun) int {
+	count := n.ReworkCount
+	for _, attributed := range n.ReworksByGate {
+		count -= attributed
+	}
+	return max(0, count)
+}
+
+func suggestedRework(wf domain.WorkflowDefinition, nodeID string, n *domain.NodeRun) *domain.GateResult {
+	if n == nil || n.Status != "waiting_approval" || n.GateResult == nil || n.GateResult.Decision != "rework" || len(n.GateResult.ReworkTargets) == 0 {
+		return nil
+	}
+	for _, node := range wf.Nodes {
+		if node.ID == nodeID && len(node.ReworkTargets) > 0 {
+			if _, _, accepted := applyGateResult(n.GateResult, node); accepted {
+				return n.GateResult
+			}
+			break
+		}
+	}
 	return nil
+}
+
+func (e *Engine) recordRework(r *domain.Run, nodeID string, targets []string, reason string) {
+	message := fmt.Sprintf("打回到 %s：%s", strings.Join(targets, "、"), reason)
+	e.event(r, nodeID, "gate.rejected", message)
+	appendControlTelemetry(r, nodeID, "gate.rejected", message)
 }
 
 // Retry reopens a stopped workflow or retries a waiting node in a live branch,
@@ -894,6 +1005,12 @@ func (e *Engine) RefreshRunSOP(runID string) error {
 	latest, err = latest.SelectNodes(r.WorkflowSnapshot.DisabledNodeIDs)
 	if err != nil {
 		return err
+	}
+	if r.ExecutionContext.LocalBranchDelivery {
+		if !latest.SupportsLocalBranchDelivery() {
+			return fmt.Errorf("新版 SOP 缺少本次本地分支交付所需的验收或交付节点")
+		}
+		latest = appendLocalBranchDelivery(latest)
 	}
 	latest, err = domain.AttachPreviewBuild(latest)
 	if err != nil {

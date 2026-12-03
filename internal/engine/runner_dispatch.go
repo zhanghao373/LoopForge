@@ -204,8 +204,8 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 	}
 	runner, _ := e.repo.Runner(runnerID)
 	authMode := runner.RuntimeAuthMode(ex.Kind)
-	if ex.Kind == runtime.AgentCLICursor && authMode == domain.RuntimeAuthLocal && !runner.SupportsLocalConversationAuth() {
-		return "", fmt.Errorf("Cursor 本机登录需要执行机器升级至 %s", domain.RunnerVersionLocalConversationAuth)
+	if (ex.Kind == runtime.AgentCLICursor || ex.Kind == runtime.AgentCLIAntigravity) && authMode == domain.RuntimeAuthLocal && !runner.SupportsLocalConversationAuth() {
+		return "", fmt.Errorf("%s 本机登录需要执行机器升级至 %s", runtime.AgentCLILabel(ex.Kind), domain.RunnerVersionLocalConversationAuth)
 	}
 	resumeSessionID := resolveRunnerResumeSessionID(run, node.ID, options)
 	invocation := &domain.RunnerInvocation{
@@ -219,13 +219,14 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		Assets:           assets,
 		Artifacts:        node.ArtifactOutputs,
 		HumanContext:     run.HumanContext,
-		CredentialSource: authMode,
-		GateResultPath:   options.GateResultPath,
+		CredentialSource:  authMode,
+		GateResultPath:    options.GateResultPath,
+		ReadOnlyWorkspace: options.ReadOnlyWorkspace,
 	}
 	if strings.TrimSpace(options.GateResultPath) != "" {
 		invocation.Artifacts = append(invocation.Artifacts, gateResultContract(options.GateResultPath))
 	}
-	if authMode == domain.RuntimeAuthLocal && ex.Kind == runtime.AgentCLICursor {
+	if authMode == domain.RuntimeAuthLocal && (ex.Kind == runtime.AgentCLICursor || ex.Kind == runtime.AgentCLIAntigravity) {
 		invocation.AgentCLIModels = sb.credentialSnapshot().AgentCLI[ex.Kind].Models
 	}
 	if authMode == domain.RuntimeAuthPersonal {
@@ -262,6 +263,7 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		}
 	}
 	bindRunnerRepositories(invocation, run, sb.credentialSnapshot().GitToken, sb.credentialSnapshot().GitUserName, sb.credentialSnapshot().GitUserEmail)
+	invocation.LocalSourceDirectory = run.ExecutionContext.LocalSourceGroups[node.LaunchGroup]
 	reported := sb.reportedOutputs(node.ID)
 	if reported != nil {
 		invocation.Artifacts = nil
@@ -274,10 +276,17 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 		invocation.RecoverOutputs = normalizeExecutionScope(node.ExecutionScope) != domain.ExecutionScopeRepositories
 	}
 	invocation.MCPCallServers = e.resolveScriptMCPAssets(run.ExecutionContext.ProjectID, run.ExecutionContext.ResponsibleUserID).MCPServers
-	if paths := domain.LocalSourceSelection(invocation.LocalSourcePath, invocation.LocalSourcePaths); len(paths) > 1 {
-		prompt += "\n\nThe selected local sources are in these paths under the current workspace: " +
-			strings.Join(domain.LocalSourceDirectories(paths), ", ") +
-			". The Git baseline is at the workspace root. Use paths relative to that root for patches and workflow artifacts."
+	if dirs := invocation.SourceDirectories(); len(dirs) > 0 && dirs[0] != "." {
+		prompt += "\n\n本次运行根目录下的代码路径为 " + strings.Join(dirs, ", ") + "。"
+		switch {
+		case invocation.LocalSourceDirectory != "":
+			prompt += " 当前进程已从本节点负责的 Git 副本 " + invocation.LocalSourceDirectory +
+				" 启动。Git 操作和代码修改限定在当前副本。共用规格、接口契约、human-context.md 和工作流交付文件均位于运行根目录 ../..。"
+		case invocation.LocalSourcesIsolated:
+			prompt += " 各来源都是独立 Git 仓库。联调可同时读取所有来源，运行 Git 命令时用 git -C <来源路径>，按仓库检查差异。工作流交付文件写在运行根目录。"
+		default:
+			prompt += " Git 基线在运行根目录。补丁和工作流交付文件使用运行根目录相对路径。"
+		}
 	}
 	task := domain.RunnerTask{
 		ID:          fmt.Sprintf("rt-%d-%s", time.Now().UnixNano(), safeRunnerPath(node.ID)),
@@ -371,6 +380,11 @@ func bindRunnerRepositories(invocation *domain.RunnerInvocation, run domain.Run,
 	}
 	invocation.LocalSourcePath = run.ExecutionContext.LocalSourcePath
 	invocation.LocalSourcePaths = run.ExecutionContext.LocalSourcePaths
+	invocation.LocalBranchDelivery = run.ExecutionContext.LocalBranchDelivery
+	invocation.LocalSourcesIsolated = run.ExecutionContext.LocalSourcesIsolated
+	if invocation.LocalBranchDelivery && len(run.ExecutionContext.LocalSourceGroups) > 0 {
+		invocation.LocalDeliveryDirectories = domain.LocalSourceDeliveryDirectories(invocation.SourceDirectories(), run.ExecutionContext.LocalSourceGroups)
+	}
 	invocation.GitUserName = strings.TrimSpace(gitUserName)
 	invocation.GitUserEmail = strings.TrimSpace(gitUserEmail)
 	if strings.TrimSpace(run.Repository.CloneURL) != "" && len(run.Repositories) == 0 {
@@ -439,6 +453,14 @@ func (e *Engine) dispatchRunnerScript(ctx context.Context, runnerID string, run 
 		ArchivedFiles: e.legacyArchivedWorkspaceFiles(run, nodeID),
 		RunID:         run.ID, NodeID: nodeID, Artifacts: artifacts, ArtifactDirectory: artifactDirectory, Assets: assets, MCPCallServers: assets.MCPServers, HumanContext: run.HumanContext}
 	bindRunnerRepositories(invocation, run, gitToken, gitUserName, gitUserEmail)
+	if len(run.ExecutionContext.LocalSourceGroups) > 0 {
+		for _, node := range workflowForRun(e.repo, run).Nodes {
+			if node.ID == nodeID {
+				invocation.LocalSourceDirectory = run.ExecutionContext.LocalSourceGroups[node.LaunchGroup]
+				break
+			}
+		}
+	}
 	reported := sb.reportedOutputs(nodeID)
 	if reported != nil {
 		invocation.Artifacts = nil

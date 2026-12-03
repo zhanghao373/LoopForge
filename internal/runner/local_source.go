@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/gitwork"
+	"agentflow/internal/runtime"
 )
 
 func (d *Daemon) localSourceRoots() []string {
@@ -170,7 +173,7 @@ func (d *Daemon) seedLocalSource(ctx context.Context, workspace string, invocati
 	}
 	unlock := lockInvocationWorkspace(workspace)
 	defer unlock()
-	stamp := filepath.Join(workspace, ".git", "loopforge-local-source")
+	stamp := filepath.Join(workspace, ".git", localSourceStamp)
 	if _, err := os.Stat(stamp); err == nil {
 		return nil
 	}
@@ -181,7 +184,15 @@ func (d *Daemon) seedLocalSource(ctx context.Context, workspace string, invocati
 	if len(sources) != len(paths) {
 		return fmt.Errorf("本机来源目录已变更，请重新选择")
 	}
-	directories := domain.LocalSourceDirectories(paths)
+	directories := invocation.SourceDirectories()
+	var deliverySources []localBranchSource
+	var deliveryDirs []string
+	if invocation.LocalBranchDelivery {
+		deliverySources, deliveryDirs, err = invocationDeliverySources(ctx, invocation, sources)
+		if err != nil {
+			return err
+		}
+	}
 	parent := filepath.Dir(workspace)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
@@ -200,22 +211,35 @@ func (d *Daemon) seedLocalSource(ctx context.Context, workspace string, invocati
 			return fmt.Errorf("%s：%w", directories[i], err)
 		}
 	}
-	for _, args := range [][]string{
-		{"init", "-q", "--template=", "-b", "agentflow-base"},
-		{"add", "-f", "-A"},
-		{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.email=loopforge@local", "-c", "user.name=LoopForge", "commit", "-q", "--allow-empty", "-m", "LoopForge local source"},
-	} {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = staged
-		if output, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("create baseline: %w (%s)", err, strings.TrimSpace(string(output)))
+	if invocation.LocalSourcesIsolated {
+		for _, dir := range directories {
+			if err := initializeLocalSourceGit(ctx, filepath.Join(staged, filepath.FromSlash(dir)), invocation, "/.agentflow\n"); err != nil {
+				return fmt.Errorf("初始化 %s: %w", dir, err)
+			}
 		}
 	}
-	if err := configureRepositoryGitIdentity(ctx, staged, invocation.GitUserName, invocation.GitUserEmail); err != nil {
+	exclude := ""
+	if invocation.LocalSourcesIsolated {
+		exclude = "/sources/\n/.agentflow/\n"
+	}
+	if err := initializeLocalSourceGit(ctx, staged, invocation, exclude); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(staged, ".git", "loopforge-local-source"), nil, 0o600); err != nil {
-		return err
+	if invocation.LocalSourcesIsolated {
+		if err := os.WriteFile(filepath.Join(staged, ".git", isolatedLocalSourceStamp), nil, 0o600); err != nil {
+			return err
+		}
+	}
+	if invocation.LocalBranchDelivery {
+		if err := saveLocalBranchSnapshot(ctx, staged, parent, deliverySources, deliveryDirs); err != nil {
+			return err
+		}
+	} else if len(sources) == 1 && len(directories) == 1 {
+		// Conversation workspaces keep the project at workspace root (".") while
+		// still recording the host Git baseline when the selected folder is a Git repo.
+		if gitSources, gitErr := localBranchSources(ctx, sources); gitErr == nil && len(gitSources) == 1 {
+			_ = saveLocalBranchSnapshot(ctx, staged, parent, gitSources, directories)
+		}
 	}
 	// A preflight may have created the workspace directory. Remove only an
 	// empty directory, so a restored checkout or another writer is preserved.
@@ -226,6 +250,101 @@ func (d *Daemon) seedLocalSource(ctx context.Context, workspace string, invocati
 		return fmt.Errorf("publish source snapshot: %w", err)
 	}
 	return nil
+}
+
+const isolatedLocalSourceStamp = "loopforge-isolated-local-sources"
+
+func initializeLocalSourceGit(ctx context.Context, workspace string, inv *domain.RunnerInvocation, exclude string) error {
+	if _, err := localBranchGit(ctx, workspace, nil, nil, "init", "-q", "--template=", "-b", "agentflow-base"); err != nil {
+		return err
+	}
+	// Seed every file already selected by copyLocalSource, including tracked
+	// paths that now match ignore rules. Independent checkouts add their own
+	// files first; the enclosing checkout keeps only workflow files.
+	entries, err := os.ReadDir(workspace)
+	if err != nil {
+		return err
+	}
+	pathspec := []string{"add", "-f", "-A", "--"}
+	for _, entry := range entries {
+		if entry.Name() != ".git" && !(strings.Contains(exclude, "/sources/") && entry.Name() == "sources") {
+			pathspec = append(pathspec, entry.Name())
+		}
+	}
+	if len(pathspec) > 4 {
+		if _, err := localBranchGit(ctx, workspace, nil, nil, pathspec...); err != nil {
+			return err
+		}
+	}
+	if exclude != "" {
+		if err := os.MkdirAll(filepath.Join(workspace, ".git", "info"), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(workspace, ".git", "info", "exclude"), []byte(exclude), 0o600); err != nil {
+			return err
+		}
+	}
+	if _, err := localBranchGit(ctx, workspace, nil, nil, "-c", "commit.gpgsign=false", "-c", "user.email=loopforge@local", "-c", "user.name=LoopForge", "commit", "-q", "--allow-empty", "-m", "LoopForge local source"); err != nil {
+		return err
+	}
+	name, email := inv.GitUserName, inv.GitUserEmail
+	if inv.LocalSourcesIsolated && (strings.TrimSpace(name) == "" || strings.TrimSpace(email) == "") {
+		name, email = "LoopForge", "loopforge@local"
+	}
+	if err := configureRepositoryGitIdentity(ctx, workspace, name, email); err != nil {
+		return err
+	}
+	if err := gitwork.RecordBaseline(workspace, ""); err != nil {
+		return err
+	}
+	head, err := os.ReadFile(gitwork.BaselinePath(workspace))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(workspace, ".git", localSourceStamp), head, 0o600)
+}
+
+func localSourceExecutionDirectory(workspace string, inv *domain.RunnerInvocation) (string, error) {
+	if inv == nil || inv.LocalSourceDirectory == "" {
+		return workspace, nil
+	}
+	dir := inv.LocalSourceDirectory
+	if !inv.LocalSourcesIsolated || !strings.HasPrefix(dir, "sources/") || !slices.Contains(inv.SourceDirectories(), dir) {
+		return "", fmt.Errorf("节点没有有效的本机 Git 副本")
+	}
+	source := filepath.Join(workspace, filepath.FromSlash(dir))
+	resolved, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(workspace)
+	if err != nil || resolved != filepath.Join(root, filepath.FromSlash(dir)) {
+		return "", fmt.Errorf("本机 Git 副本已移出工作区")
+	}
+	if _, err := os.Stat(filepath.Join(source, ".git", localSourceStamp)); err != nil {
+		return "", fmt.Errorf("无法读取节点的 Git 副本: %w", err)
+	}
+	// Provider configuration, upstream inputs and gate outputs retain their
+	// run-relative .agentflow paths even when the CLI starts inside a source.
+	link := filepath.Join(source, ".agentflow")
+	target := filepath.Join("..", "..", ".agentflow")
+	if err := os.Symlink(target, link); err != nil {
+		if existing, readErr := os.Readlink(link); readErr != nil || existing != target {
+			return "", fmt.Errorf("无法连接共用运行文件: %w", err)
+		}
+	}
+	return source, nil
+}
+
+func localSourceSandboxWorkingDirectory(sandbox runtime.Sandbox, workspace, runDir string) string {
+	if workspace == runDir {
+		return ""
+	}
+	if actual, ok := sandbox.(interface{ Driver() string }); ok && actual.Driver() == "docker" {
+		rel, _ := filepath.Rel(workspace, runDir)
+		return filepath.ToSlash(filepath.Join("/workspace", rel))
+	}
+	return runDir
 }
 
 func copyLocalSource(ctx context.Context, source, destination string) error {

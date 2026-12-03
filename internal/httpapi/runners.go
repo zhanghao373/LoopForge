@@ -434,8 +434,8 @@ func (h *runnersHandlers) runnerRuntimeStatus(c *gin.Context) {
 		}
 	}
 	if input.AuthMode != "" {
-		if strings.EqualFold(input.Provider, "cursor") && input.AuthMode == domain.RuntimeAuthLocal && !runner.SupportsLocalConversationAuth() {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Cursor 本机登录需要执行机器升级至 " + domain.RunnerVersionLocalConversationAuth})
+		if (strings.EqualFold(input.Provider, "cursor") || strings.EqualFold(input.Provider, "agy")) && input.AuthMode == domain.RuntimeAuthLocal && !runner.SupportsLocalConversationAuth() {
+			c.JSON(http.StatusBadRequest, gin.H{"error": assistantEngineLabel(input.Provider) + " 本机登录需要执行机器升级至 " + domain.RunnerVersionLocalConversationAuth})
 			return
 		}
 		if err := h.repo.SetRunnerRuntimeAuthMode(input.RunnerID, input.Provider, input.AuthMode, now); err != nil {

@@ -50,14 +50,34 @@ func shouldCommitNodeOutcome(r domain.Run, nr *domain.NodeRun, generation, attem
 func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, generation int, err error, allowReject bool) {
 	shouldReject := false
 	configurationFailure := errors.Is(err, ErrWorkspaceControlConfiguration)
-	e.updateRun(runID, func(r *domain.Run) {
+	var stale []string
+	var interrupted map[string]bool
+	stored, _ := e.updateRunAtErr(runID, false, func(r *domain.Run) {
 		nr := r.Nodes[node.ID]
 		if !shouldCommitNodeOutcome(*r, nr, generation, attempt, false) {
 			return
 		}
 		nr.Error = err.Error()
 		nr.FinishedAt = time.Now().UTC()
-		reworkBudget := node.RejectTo != "" && r.Nodes[node.RejectTo] != nil && r.Nodes[node.RejectTo].ReworkCount >= max(1, node.MaxReworks)
+		if !configurationFailure && len(node.ReworkTargets) > 0 && gateReworkReject(allowReject, nr) {
+			result := nr.GateResult
+			for _, target := range result.ReworkTargets {
+				if upstream := r.Nodes[target]; upstream == nil || upstream.ReworksByGate[node.ID] >= max(1, node.MaxReworks) {
+					nr.Status = "waiting_approval"
+					nr.Activity = "无法自动返工，等待人工决策"
+					nr.Error = fmt.Sprintf("上游节点 %s 无法再次打回，等待人工决策。Agent 理由：%s", target, result.Reason)
+					e.event(r, node.ID, "gate.waiting", nr.Error)
+					return
+				}
+			}
+			feedback := reworkFeedback(result)
+			reset := reworkNodes(workflowForRun(e.repo, *r), result.ReworkTargets)
+			stale, interrupted = resetReworkNodes(r, reset, result.ReworkTargets, node.ID, feedback)
+			e.recordRework(r, node.ID, result.ReworkTargets, result.Reason)
+			return
+		}
+		upstream := r.Nodes[node.RejectTo]
+		reworkBudget := upstream != nil && fixedReworkCount(upstream) >= max(1, node.MaxReworks)
 		if shouldRetryFailedAttempt(node, nr.Attempt, err) && !gateReworkReject(allowReject, nr) {
 			// The retry gets a clean workspace, so carry the concrete failure into
 			// {{feedback}} instead of making the next attempt rediscover it.
@@ -79,11 +99,39 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			nr.Status = "failed"
 			e.event(r, node.ID, "node.failed", err.Error())
 		}
-		shouldReject = !configurationFailure && allowReject && nr.Status == "failed" && node.RejectTo != "" && r.Nodes[node.RejectTo] != nil && r.Nodes[node.RejectTo].ReworkCount < max(1, node.MaxReworks)
+		shouldReject = !configurationFailure && allowReject && nr.Status == "failed" && upstream != nil && !reworkBudget
 	})
+	if !stored {
+		return
+	}
+	if len(interrupted) > 0 {
+		e.cancelNodeExecutions(runID, interrupted)
+	}
+	if len(stale) > 0 {
+		e.cancelLiveChildRuns(stale)
+	}
 	if shouldReject {
 		_ = e.Reject(runID, domain.RejectRequest{NodeID: node.ID, TargetID: node.RejectTo, Reason: "节点失败自动打回：" + err.Error()})
 	}
+}
+
+func reworkFeedback(result *domain.GateResult) string {
+	var feedback strings.Builder
+	feedback.WriteString(result.Reason)
+	if result.ActionRequired != "" {
+		feedback.WriteString("\n\n返工要求：\n" + result.ActionRequired)
+	}
+	for _, finding := range result.Findings {
+		if feedback.Len()+len(finding.Title)+len(finding.Evidence)+10 > 16000 {
+			feedback.WriteString("\n其余证据见联调报告和本次门禁记录。")
+			break
+		}
+		feedback.WriteString("\n- " + finding.Title)
+		if finding.Evidence != "" {
+			feedback.WriteString("\n  " + finding.Evidence)
+		}
+	}
+	return feedback.String()
 }
 
 func shouldRetryFailedAttempt(node domain.WorkflowNode, attempt int, err error) bool {

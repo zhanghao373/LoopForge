@@ -16,7 +16,7 @@ import { cliFailureSettles } from "./cli-install.jsx";
 import { useExecutionMachines } from "./useExecutionMachines.js";
 import { executionLocked } from "./execution-target.js";
 import { modelEffort } from "./effort.js";
-import { conversationEngine, engineModels } from "./engines.js";
+import { conversationEngine, engineModels, engineOfModel } from "./engines.js";
 import {
   enqueue,
   holdQueue,
@@ -33,8 +33,8 @@ export const EXECUTORS = [
   { id: "codex", icon: "terminal", label: "Codex", detail: "使用 Codex CLI 与个人 Codex API Key。" },
   { id: "claude-code", icon: "brain", label: "Claude Code", detail: "使用 Claude Code CLI 与个人 Claude Code API Key。" },
   { id: "opencode", icon: "terminal", label: "OpenCode", detail: "使用 OpenCode 与个人 API Key。" },
-  { id: "cursor", icon: "terminal", label: "Cursor", detail: "使用 Cursor CLI 与个人 API Key。" },
-  { id: "agy", icon: "sparkles", label: "Antigravity", detail: "使用 Antigravity 与个人 API Key。" },
+  { id: "cursor", icon: "terminal", label: "Cursor", detail: "使用 Cursor CLI（支持本机登录或个人 API Key）。" },
+  { id: "agy", icon: "sparkles", label: "Antigravity", detail: "使用 Antigravity CLI（支持本机登录或个人 API Key）。" },
   { id: "kimi", icon: "sparkles", label: "Kimi Code", detail: "使用 Kimi Code 与个人 API Key。" },
   { id: "pi", icon: "terminal", label: "Pi", detail: "使用 Pi 与个人 API Key。" },
   { id: "dsh", icon: "terminal", label: "DeepSeek Harness", detail: "使用 DeepSeek Harness 与个人 API Key。" },
@@ -51,6 +51,10 @@ function storedExecutor() {
   } catch {
     return "codebuddy";
   }
+}
+function preferredExecutor(choices) {
+  const saved = storedExecutor();
+  return choices.some((item) => item.id === saved) ? saved : choices[0]?.id || "codebuddy";
 }
 
 // Mirrors errAssistantSponsoredModel in internal/httpapi/assistant_sponsor.go;
@@ -72,6 +76,14 @@ const PROJECT_LIST_TOOLS = new Set([
 ]);
 const initialProject =
   new URLSearchParams(location.search).get("projectId") || "";
+const LOCAL_SOURCE_KEY = "agentflow.chat.localSourcePath";
+function storedLocalSource() {
+  try {
+    return localStorage.getItem(LOCAL_SOURCE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
 export function useChat() {
   const stopRequestRef = useRef(null);
   const [user, setUser] = useState(null),
@@ -102,6 +114,8 @@ export function useChat() {
     [executor, setExecutorState] = useState(storedExecutor),
     [executors, setExecutors] = useState(EXECUTORS),
     [localMode, setLocalMode] = useState(false),
+    [localSourcePath, setLocalSourcePathState] = useState(storedLocalSource),
+    [localWorkspaceBusy, setLocalWorkspaceBusy] = useState(false),
     [providerCatalogs, setProviderCatalogs] = useState({}),
     [generation, setGeneration] = useState(null),
     [stopRequest, setStopRequest] = useState(null),
@@ -183,8 +197,7 @@ export function useChat() {
       // A new conversation starts on the platform default, not on whatever
       // model the previously opened conversation used.
       if (!id) {
-        const saved = storedExecutor();
-        const preferred = executors.some((item) => item.id === saved) ? saved : executors[0].id;
+        const preferred = preferredExecutor(executors);
         setExecutorState(preferred);
         const next = engineModels(models, preferred);
         if (preferred === "codebuddy") setModel(defaultModel.current || next[0]?.id || "");
@@ -227,8 +240,7 @@ export function useChat() {
         setLocalMode(!!catalog.personalExecutors);
         if (catalog.personalExecutors) {
           const choices = EXECUTORS.filter((item) => catalog.engines.some((engine) => engine.id === item.id));
-          const saved = storedExecutor();
-          const preferred = choices.some((item) => item.id === saved) ? saved : choices[0].id;
+          const preferred = preferredExecutor(choices);
           setExecutors(choices);
           setExecutorState(preferred);
           setModel(engineModels(catalog.models, preferred)[0]?.id || catalog.default);
@@ -271,8 +283,17 @@ export function useChat() {
         // A conversation stays on the CLI that answered it. Replies saved before
         // model prefixes keep that CLI on the session executor.
         const locked = conversationEngine(stored.messages, models, stored.executor);
-        setExecutorState(knownExecutor(locked || stored.executor));
-        setModel(stored.model || defaultModel.current || models[0]?.id || "");
+        const modelExecutor = knownExecutor(engineOfModel(stored.model, models));
+        const savedExecutor = modelExecutor !== "codebuddy" ? modelExecutor : knownExecutor(stored.executor);
+        // New SOP review sessions have no saved CLI. Use the personal catalog's
+        // allowed preference instead of restoring the cloud CodeBuddy default.
+        const restored = locked || (localMode && !executors.some((item) => item.id === savedExecutor)
+          ? preferredExecutor(executors) : savedExecutor);
+        setExecutorState(restored);
+        const savedModel = restored === (locked || savedExecutor) ? stored.model : "";
+        const firstModel = engineModels(models, restored)[0]?.id;
+        const fallbackModel = restored === "codebuddy" ? defaultModel.current || firstModel || "" : firstModel || "default";
+        setModel(savedModel || fallbackModel);
         setEffort(stored.effort || "");
         setProjectId(stored.projectId || "");
         syncProject(stored.projectId || "");
@@ -291,7 +312,7 @@ export function useChat() {
       current = false;
       clearTimeout(timer);
     };
-  }, [activeId, ready, syncProject]);
+  }, [activeId, ready, syncProject, models, executors, localMode]);
   useEffect(() => {
     if (!ready) return;
     const timer = setInterval(
@@ -566,7 +587,6 @@ export function useChat() {
     (id) => {
       if (id === "claude") id = "claude-code";
       if (!executors.some((item) => item.id === id) || id === executor) return;
-      const locked = conversationEngine(sessionRef.current?.messages, models, sessionRef.current?.executor);
       try {
         localStorage.setItem(EXECUTOR_KEY, id);
       } catch {}
@@ -575,9 +595,47 @@ export function useChat() {
       const catalog = id === "codebuddy" ? { default: defaultModel.current } : providerCatalogs[id];
       setExecutorState(id);
       setModel(next[0]?.id || catalog?.default || (id === "codebuddy" ? defaultModel.current : "default"));
-      if (locked && locked !== id) open(null);
     },
-    [executor, executors, models, open, providerCatalogs],
+    [executor, executors, models, providerCatalogs],
+  );
+  const chooseLocalSourcePath = useCallback(
+    async (rawPath) => {
+      const nextPath = (rawPath || "").trim();
+      setLocalSourcePathState(nextPath);
+      try {
+        if (nextPath) localStorage.setItem(LOCAL_SOURCE_KEY, nextPath);
+        else localStorage.removeItem(LOCAL_SOURCE_KEY);
+      } catch {}
+      const current = sessionRef.current;
+      if (!nextPath || !current?.id || current.workspaceRunId || current.runId) return true;
+      setLocalWorkspaceBusy(true);
+      setError("");
+      try {
+        const effectiveProjectId =
+          current.projectId ||
+          projectRef.current ||
+          (localMode && (projects || []).some((p) => p.id === "local-sop") ? "local-sop" : "");
+        const updated = await write(`${sessionPath(current.id)}/local-workspace`, {
+          sourcePath: nextPath,
+          projectId: effectiveProjectId,
+          runnerId: executionMachines.defaultRunnerId || "",
+        });
+        if (currentId.current === current.id) {
+          setSession(updated);
+          if (updated.projectId && updated.projectId !== projectRef.current) {
+            setProjectId(updated.projectId);
+            syncProject(updated.projectId);
+          }
+        }
+        return true;
+      } catch (e) {
+        setError(e.message);
+        return false;
+      } finally {
+        setLocalWorkspaceBusy(false);
+      }
+    },
+    [executionMachines.defaultRunnerId, localMode, projects, syncProject],
   );
   const chooseModel = useCallback(
     (id) => {
@@ -686,6 +744,10 @@ export function useChat() {
     setError("");
     setQueues((old) => holdQueue(old, currentId.current, false));
   }, []);
+  const stopping = generation?.status === "running" && (generation.cancelRequested ||
+    (stopRequest?.sessionId === activeId && stopRequest.generationId === generation.id));
+  const steerOnSend = !!session?.reviewNodeId && generation?.status === "running" && !!generation.id &&
+    !stopping && !submitting && !steering;
   // "Send now" on a queued message. Like Codex, it interrupts the running
   // reply: what that reply already wrote stays in the conversation and the
   // assistant continues with this message. The rest of the queue keeps
@@ -709,10 +771,14 @@ export function useChat() {
         dispatchingRef.current = false;
       }
     }
+    return steerMessage(id, item, true);
+  }
+  async function steerMessage(id, item, fromQueue = false) {
     const from = generation.id;
-    steeringRef.current = { sessionId: id, generationId: from, item };
+    const pending = { sessionId: id, generationId: from, item };
+    steeringRef.current = pending;
     setSteering({ sessionId: id, item });
-    setQueues((old) => removeQueued(old, id, item.id));
+    if (fromQueue) setQueues((old) => removeQueued(old, id, item.id));
     setError("");
     try {
       await write(
@@ -728,12 +794,15 @@ export function useChat() {
       );
       return true;
     } catch (e) {
-      steeringRef.current = null;
-      setSteering(null);
-      // If the reply just ended, the message simply goes out next.
-      setQueues((old) => restoreQueued(old, id, item, false));
-      if (!/没有进行中|已经结束|已结束/.test(e.message || "")) setError(e.message);
-      return false;
+      if (steeringRef.current === pending) {
+        steeringRef.current = null;
+        setSteering(null);
+      }
+      // If the reply ended or another steer has claimed it, send this next.
+      const missed = /没有进行中|已经结束|已结束|已收到引导/.test(e.message || "");
+      if (missed || fromQueue) setQueues((old) => restoreQueued(old, id, item, false));
+      if (!missed && currentId.current === id) setError(e.message);
+      return missed && !fromQueue;
     }
   }
   async function send({
@@ -743,7 +812,17 @@ export function useChat() {
     approvalMode = "confirm",
     messagesOverride = null,
     fromQueue = false,
+    executorOverride = "",
   }) {
+    const turnExecutor = executorOverride || executor;
+    const turnModel =
+      executorOverride && executorOverride !== executor
+        ? engineModels(models, executorOverride)[0]?.id ||
+          providerCatalogs[executorOverride]?.default ||
+          (executorOverride === "codebuddy" ? defaultModel.current : "default")
+        : activeModel;
+    const turnEffort =
+      executorOverride && executorOverride !== executor ? "" : activeEffort;
     if (!text.trim() && !attachments.length) return false;
     if (currentId.current && sessionRef.current?.id !== currentId.current) {
       setError("会话仍在加载，请稍候再发送。");
@@ -754,16 +833,19 @@ export function useChat() {
       generation?.status === "running" ||
       steeringRef.current?.sessionId === currentId.current
     ) {
-      // Like Codex, a message sent during a reply waits its turn instead of
-      // stopping the reply. Internal follow-ups (confirmed drafts) never queue.
+      // Internal follow-ups (confirmed drafts) never queue. During a review,
+      // steer a running reply if it is still available for interruption.
       if (messagesOverride || fromQueue || !currentId.current) {
         setError("当前回复仍在生成，请稍后再试。");
         return false;
       }
       const id = currentId.current;
-      setQueues((old) =>
-        enqueue(old, id, queuedMessage({ text, attachments, references, approvalMode })),
-      );
+      const item = queuedMessage({ text, attachments, references, approvalMode });
+      if (steerOnSend && !submittingRef.current && !steeringRef.current &&
+        stopRequestRef.current?.generationId !== generation.id) {
+        return steerMessage(id, item);
+      }
+      setQueues((old) => enqueue(old, id, item));
       setError("");
       return true;
     }
@@ -771,6 +853,10 @@ export function useChat() {
     if (executionMachines.machineSavingRef.current) { setError("执行机器仍在保存，请稍后发送。"); return false; }
     if (!executionLocked(sessionRef.current) && !executionMachines.machinesReady) {
       setError(executionMachines.machineError || "执行机器仍在加载，请稍后发送。");
+      return false;
+    }
+    if (localMode && !executors.some((choice) => choice.id === turnExecutor)) {
+      setError("请选择 Codex、Cursor、Antigravity 或 Claude Code");
       return false;
     }
     // Without a key (and no sponsored model) the server rejects every message.
@@ -800,19 +886,22 @@ export function useChat() {
     const previousGeneration = generation?.id;
     setGeneration(null);
     try {
+      const effectiveProjectId =
+        projectRef.current ||
+        (localMode && (projects || []).some((p) => p.id === "local-sop") ? "local-sop" : "");
       if (!s) {
         const id = newId();
         s = await write(
           sessionPath(id),
           {
             id,
-            projectId: projectRef.current,
+            projectId: effectiveProjectId,
             issueId: draftIssueId,
             sandboxProfileId,
             executionTarget: {pool: executionMachines.defaultRunnerId ? "runner" : "cloud", runnerId: executionMachines.defaultRunnerId || ""},
-            model: activeModel,
-            effort: activeEffort,
-            executor,
+            model: turnModel,
+            effort: turnEffort,
+            executor: turnExecutor,
             title: text.trim().slice(0, 36) || "图片与文件",
             messages: [],
           },
@@ -822,6 +911,18 @@ export function useChat() {
         currentId.current = id;
         setActiveId(id);
         changeURL(id);
+      }
+      if (localMode && localSourcePath && !s.workspaceRunId && !s.runId) {
+        s = await write(`${sessionPath(s.id)}/local-workspace`, {
+          sourcePath: localSourcePath,
+          projectId: s.projectId || effectiveProjectId,
+          runnerId: executionMachines.defaultRunnerId || "",
+        });
+        setSession(s);
+        if (s.projectId && s.projectId !== projectRef.current) {
+          setProjectId(s.projectId);
+          syncProject(s.projectId);
+        }
       }
       const content = text.trim() || "请阅读本轮附件并回答。";
       const pending = {
@@ -854,9 +955,9 @@ export function useChat() {
         sessionId: s.id,
         projectId: s.projectId || "",
         runId: s.runId || "",
-        executor,
-        model: activeModel,
-        effort: activeEffort,
+        executor: turnExecutor,
+        model: turnModel,
+        effort: turnEffort,
         approvalMode,
         executionTarget,
         messages,
@@ -1260,6 +1361,9 @@ export function useChat() {
     executor,
     executors,
     localMode,
+    localSourcePath,
+    localWorkspaceBusy,
+    setLocalSourcePath: chooseLocalSourcePath,
     setExecutor: chooseExecutor,
     sessions,
     session,
@@ -1278,8 +1382,8 @@ export function useChat() {
     ready,
     submitting,
     busy: submitting || generation?.status === "running",
-    stopping: generation?.status === "running" && (generation.cancelRequested ||
-      (stopRequest?.sessionId === activeId && stopRequest.generationId === generation.id)),
+    stopping,
+    steerOnSend,
     queue: (activeId && queues[activeId]?.items) || [],
     queueHeld: !!(activeId && queues[activeId]?.held),
     removeQueued: removeQueuedMessage,

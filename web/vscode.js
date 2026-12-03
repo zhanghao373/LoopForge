@@ -2,6 +2,7 @@
   const params = new URLSearchParams(location.search);
   const runId = String(params.get('run') || '').trim();
   const embedded = params.get('embed') === '1';
+  const initialFile = String(params.get('file') || '');
   const host = document.getElementById('workbench') || document.body;
   if (embedded) document.body.classList.add('embed');
   const toolbar=document.createElement('header');toolbar.className='vscode-toolbar';
@@ -135,6 +136,8 @@
 
   (async () => {
     let repositories = [];
+    let localSnapshot = false;
+    let isolatedLocalSources = false;
     let workspaceChanges = [];
     let workspaceReadOnly = true;
     try {
@@ -150,6 +153,8 @@
       }
       await action('use').catch(()=>{});
       currentInfo = info;
+      localSnapshot = info.localSnapshot === true;
+      isolatedLocalSources = info.isolatedLocalSources === true;
       workspaceReadOnly = info.readOnly !== false;
       editing = !workspaceReadOnly;
       paintToolbar();
@@ -208,6 +213,9 @@
         query: (() => {
           const params = new URLSearchParams();
           params.set('writable',workspaceReadOnly?'0':'1');
+          if (initialFile.startsWith('review-artifacts/')) params.set('focus', initialFile);
+          if (localSnapshot) params.set('localSnapshot', '1');
+          if (isolatedLocalSources) params.set('isolatedLocalSources', '1');
           if (repositories.length) params.set('repos', JSON.stringify(repositories));
           if (workspaceChanges.length) params.set('changes', JSON.stringify(workspaceChanges));
           const encoded = params.toString();
@@ -217,6 +225,7 @@
       const extensionUri = URI.parse(`${location.origin}/extensions/agentflow-workspace`);
       workbench.create(host, {
         additionalBuiltinExtensions: [extensionUri],
+        webviewEndpoint: `${baseUrl}/out/vs/workbench/contrib/webview/browser/pre`,
         folderUri,
         initialColorTheme: { themeType: 'light' },
         workspaceProvider: {

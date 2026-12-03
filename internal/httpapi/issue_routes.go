@@ -311,8 +311,13 @@ func (h issuesHandlers) issueSOPs(c *gin.Context, issue domain.Issue) {
 
 func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	var request struct {
-		Rerun      bool   `json:"rerun"`
-		WorkflowID string `json:"workflowId"`
+		Rerun                bool              `json:"rerun"`
+		WorkflowID           string            `json:"workflowId"`
+		Input                string            `json:"input"`
+		RepositoryID         string            `json:"repositoryId"`
+		UseIssueRepositories bool              `json:"useIssueRepositories"`
+		DisabledNodeIDs      []string          `json:"disabledNodeIds"`
+		Execution            *sopLaunchRequest `json:"execution"`
 	}
 	if !decodeOptional(c, &request) {
 		return
@@ -321,7 +326,39 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	if current, ok := h.requestUser(c.Request, true); ok && current != nil && current.ID > 0 {
 		triggerUserID = current.ID
 	}
-	task, err := dispatchIssue(h.deps, dispatchRequest{IssueID: issue.ID, WorkflowID: request.WorkflowID, Rerun: request.Rerun, TriggerUserID: triggerUserID})
+	dispatch := dispatchRequest{IssueID: issue.ID, WorkflowID: request.WorkflowID, Input: request.Input, Rerun: request.Rerun, TriggerUserID: triggerUserID}
+	if request.Execution != nil {
+		wf, found := h.repo.Workflow(strings.TrimSpace(request.WorkflowID))
+		if !found || !catalogCanUseWorkflowInProject(wf, issue.ProjectID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请选择当前项目可使用的 SOP"})
+			return
+		}
+		if reason := issue.ExecutionBlockedReason(); reason != "" {
+			c.JSON(http.StatusConflict, gin.H{"error": reason})
+			return
+		}
+		if !h.requireProjectWriter(c, issue.ProjectID) {
+			return
+		}
+		wf, err := wf.SelectNodes(request.DisabledNodeIDs)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		repositoryID := strings.TrimSpace(request.RepositoryID)
+		if repositoryID != "" && request.UseIssueRepositories ||
+			len(request.Execution.localSources()) > 0 && (repositoryID != "" || request.UseIssueRepositories) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "只可选择一种代码来源"})
+			return
+		}
+		execution, err := h.runs.resolveSOPLaunch(c.Request.Context(), *request.Execution, issue.ProjectID, wf, triggerUserID)
+		if err != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		dispatch.Launch = &issueSOPLaunch{Workflow: wf, Execution: execution, RepositoryID: repositoryID, UseIssueRepositories: request.UseIssueRepositories}
+	}
+	task, err := dispatchIssue(h.deps, dispatch)
 	if err != nil {
 		respond(c, err)
 		return

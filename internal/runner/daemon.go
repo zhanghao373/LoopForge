@@ -548,6 +548,8 @@ func (d *Daemon) executeTask(ctx context.Context, task domain.RunnerTask) {
 		result = d.executeIntegrate(ctx, task)
 	case task.Action == domain.RunnerTaskActionAlignBaseline:
 		result = d.executeAlignBaseline(ctx, task)
+	case task.Action == domain.RunnerTaskActionLocalBranch:
+		result = d.executeLocalBranchDelivery(ctx, task)
 	case task.Action != "":
 		// Never fall through to the shell/Agent paths for an action this
 		// build does not know.
@@ -717,6 +719,10 @@ func (d *Daemon) executeTerminal(ctx context.Context, task domain.RunnerTask) ex
 	if err := d.checkoutInvocationWorkspace(ctx, workspace, task.Invocation); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("repository checkout: %v", err)}
 	}
+	runDir, scopeErr := localSourceExecutionDirectory(workspace, task.Invocation)
+	if scopeErr != nil {
+		return execResult{status: domain.RunnerTaskFailed, errMsg: scopeErr.Error()}
+	}
 	if task.Invocation != nil {
 		if err := writeRunnerHumanContext(workspace, task.Invocation.HumanContext); err != nil {
 			return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("write human context: %v", err)}
@@ -726,10 +732,13 @@ func (d *Daemon) executeTerminal(ctx context.Context, task domain.RunnerTask) ex
 		}
 	}
 	command := runtime.CommandSpec{Argv: []string{"sh", "-lc", task.Command}, Provider: "script"}
-	if paths := invocationSourcePaths(task.Invocation); len(paths) > 1 {
-		command = runtime.WithCommandEnvironment(command, map[string]string{
-			"AGENTFLOW_LOCAL_SOURCE_DIRS": strings.Join(domain.LocalSourceDirectories(paths), "\n"),
-		})
+	if task.Invocation != nil {
+		dirs := task.Invocation.SourceDirectories()
+		if len(dirs) > 0 && dirs[0] != "." {
+			command = runtime.WithCommandEnvironment(command, map[string]string{
+				"AGENTFLOW_LOCAL_SOURCE_DIRS": strings.Join(dirs, "\n"),
+			})
+		}
 	}
 	var sandbox runtime.Sandbox
 	if task.Sandbox != nil {
@@ -769,8 +778,10 @@ func (d *Daemon) executeTerminal(ctx context.Context, task domain.RunnerTask) ex
 	}
 	var result execResult
 	if sandbox != nil {
+		command.WorkingDir = localSourceSandboxWorkingDirectory(sandbox, workspace, runDir)
 		result = d.executeSandboxProcess(ctx, task, sandbox, command)
 	} else {
+		task.Workspace = runDir
 		result = d.executeProcess(ctx, task, command.Argv, runtime.CommandEnvironment(command))
 	}
 	result.outputs = collectTaskOutputs(workspace, task.Invocation)
@@ -799,6 +810,10 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	workspace := d.taskWorkspace(task)
 	if err := d.checkoutInvocationWorkspace(ctx, workspace, inv); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("repository checkout: %v", err)}, nil
+	}
+	runDir, scopeErr := localSourceExecutionDirectory(workspace, task.Invocation)
+	if scopeErr != nil {
+		return execResult{status: domain.RunnerTaskFailed, errMsg: scopeErr.Error()}, nil
 	}
 	if err := writeRunnerHumanContext(workspace, inv.HumanContext); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("write human context: %v", err)}, nil
@@ -833,8 +848,11 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	}
 	executor := d.invocationExecutor(task)
 	var browserMCP *domain.MCPServerDefinition
+	var startupEvents []domain.TelemetryEvent
 	if runtime.BrowserWantedForExecutor(executor.Kind) {
-		browserMCP = runtime.EnsureSandboxBrowser(ctx, sandbox, workspace, inv.RunID, nil)
+		browserMCP = runtime.EnsureSandboxBrowser(ctx, sandbox, workspace, inv.RunID, func(event domain.TelemetryEvent) {
+			startupEvents = append(startupEvents, event)
+		})
 	}
 	prepared, err := d.executor.PrepareRemote(workspace, runtime.RemoteInvocation{
 		InvocationID: inv.InvocationID,
@@ -842,7 +860,7 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 		Agent:        inv.Agent,
 		Assets:       boundAssets,
 		Prompt:       task.Prompt,
-		Options:      runtime.InvocationOptions{RunID: inv.RunID, NodeID: inv.NodeID, ResumeSessionID: inv.ResumeSessionID, GateResultPath: inv.GateResultPath, Repositories: invocationRepositoryContexts(inv), BrowserMCP: browserMCP},
+		Options:      runtime.InvocationOptions{RunID: inv.RunID, NodeID: inv.NodeID, ResumeSessionID: inv.ResumeSessionID, GateResultPath: inv.GateResultPath, ReadOnlyWorkspace: inv.ReadOnlyWorkspace, Repositories: invocationRepositoryContexts(inv), BrowserMCP: browserMCP},
 		Driver:       driver,
 	})
 	if err != nil {
@@ -868,8 +886,8 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	if runtime.IsAgentCLI(prepared.Command.Provider) {
 		cred := runtime.ProviderCredential{APIKey: inv.AgentCLIAPIKey, BaseURL: inv.AgentCLIBaseURL, Protocol: inv.AgentCLIProtocol, Models: inv.AgentCLIModels}
 		var agentEnv map[string]string
-		if prepared.Command.Provider == runtime.AgentCLICursor && inv.CredentialSource == domain.RuntimeAuthLocal {
-			argv, agentEnv, cleanupLocalLogin, err = runtime.BindRunnerCursorLogin(ctx, sandbox, workspace, prepared.Command, argv, cred.Models)
+		if domain.SupportsRunnerLocalAuth(prepared.Command.Provider) && inv.CredentialSource == domain.RuntimeAuthLocal {
+			argv, agentEnv, cleanupLocalLogin, err = runtime.BindRunnerAgentCLILogin(ctx, sandbox, workspace, prepared.Command, argv, cred.Models)
 		} else {
 			argv, agentEnv, err = runtime.BindAgentCLICommand(sandbox, workspace, prepared.Command, cred, argv)
 		}
@@ -937,16 +955,18 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 	if sandbox != nil {
 		command := prepared.Command
 		command.Argv = argv
+		command.WorkingDir = localSourceSandboxWorkingDirectory(sandbox, workspace, runDir)
 		command = runtime.WithCommandEnvironment(command, commandEnv)
-		result = d.executeSandboxProcess(ctx, task, sandbox, command)
+		result = d.executeSandboxProcess(ctx, task, sandbox, command, startupEvents...)
 	} else {
+		task.Workspace = runDir
 		result = d.executeProcess(ctx, task, argv, commandEnv)
 	}
 	if cleanupLocalLogin != nil {
 		err := cleanupLocalLogin()
 		cleanupLocalLogin = nil
 		if err != nil {
-			return execResult{status: domain.RunnerTaskFailed, errMsg: "清理 Cursor 临时凭证失败"}, nil
+			return execResult{status: domain.RunnerTaskFailed, errMsg: "清理本机登录临时凭证失败"}, nil
 		}
 	}
 	result.outputs = collectTaskOutputs(workspace, inv)
@@ -1383,6 +1403,10 @@ func resolveCommandPath(argv []string) []string {
 	}
 	if resolved, err := exec.LookPath(argv[0]); err == nil {
 		argv[0] = resolved
+		return argv
+	}
+	if resolved, ok := lookupCLI(argv[0]); ok {
+		argv[0] = resolved
 	}
 	return argv
 }
@@ -1404,7 +1428,7 @@ func (d *Daemon) defaultWorkspace(taskID string) string {
 }
 
 // runnerVersion is reported at registration; it matches the module build.
-var runnerVersion = domain.RunnerVersionLocalConversationAuth
+var runnerVersion = domain.RunnerVersionLocalSOPDocuments
 
 // Version returns the runner build version reported at registration.
 func Version() string { return runnerVersion }

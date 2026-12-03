@@ -64,9 +64,20 @@ func extraSearchPaths() []string {
 	}
 	paths := []string{
 		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".antigravity", "antigravity", "bin"),
 		filepath.Join(home, "bin"),
 		"/opt/homebrew/bin",
 		"/usr/local/bin",
+	}
+	if goruntime.GOOS == "darwin" {
+		paths = append(paths,
+			filepath.Join(home, "Applications", "Gemini.app", "Contents", "Helpers"),
+			filepath.Join(home, "Applications", "Antigravity.app", "Contents", "Helpers"),
+			filepath.Join(home, "Applications", "Antigravity.app", "Contents", "Resources", "app", "bin"),
+			"/Applications/Gemini.app/Contents/Helpers",
+			"/Applications/Antigravity.app/Contents/Helpers",
+			"/Applications/Antigravity.app/Contents/Resources/app/bin",
+		)
 	}
 	// nvm installs Node-based CLIs (codex) under versioned directories.
 	if entries, err := os.ReadDir(filepath.Join(home, ".nvm", "versions", "node")); err == nil {

@@ -221,10 +221,10 @@ func TestVerifierSelfCorrectionRepeatsAllModelOnlyChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var refs []domain.VerifierReference
-	for _, id := range []string{"always-pass", "needs-repair"} {
+	for _, check := range []struct{ id, executor string }{{"always-pass", "cursor"}, {"needs-repair", "codex"}} {
 		verifier, err := store.PutVerifier(domain.VerifierDefinition{
-			ID: id, Name: id, ProjectID: "p", Review: &domain.VerifierReview{
-				ExecutorID: "codex", Model: id, Instructions: "Review the task",
+			ID: check.id, Name: check.id, ProjectID: "p", Review: &domain.VerifierReview{
+				ExecutorID: check.executor, Model: check.id, Instructions: "Review the task",
 			},
 		})
 		if err != nil {
@@ -238,7 +238,7 @@ func TestVerifierSelfCorrectionRepeatsAllModelOnlyChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := e.SOPLaunchCLIs(wf)
-	if err != nil || len(items) != 4 || !items[1].Review || !items[2].Review || items[3].Node != "deliver" {
+	if err != nil || len(items) != 4 || !items[1].Review || items[1].Provider != "cursor" || !items[2].Review || items[3].Node != "deliver" {
 		t.Fatalf("model-only checks must require a reviewer without terminal: %+v, %v", items, err)
 	}
 	var first, second atomic.Int32

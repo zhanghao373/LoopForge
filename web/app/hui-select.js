@@ -201,7 +201,13 @@
         button.disabled = !!(option.disabled || group?.disabled);
         button.huiIndex = i;
         button.searchText = optionSearch(option);
-        button.appendChild(el('span', 'hui-select-option-label', option.text));
+        const label = el('span', 'hui-select-option-label', option.text);
+        const description = option.dataset.description;
+        if (description) {
+          button.classList.add('has-description');
+          label.appendChild(el('span', 'hui-select-option-description', description));
+        }
+        button.appendChild(label);
         const meta = el('span', 'hui-select-option-meta', optionMeta(option));
         if (i === index) meta.appendChild(icon('check', 'hui-select-check'));
         button.appendChild(meta);
@@ -244,7 +250,8 @@
       panel.classList.add('is-open');
       anchor.setAttribute('aria-expanded', 'true');
       anchor.setAttribute('aria-controls', panel.id);
-      place(anchor, panel);
+      const hasDescriptions = buttons.some(button => button.classList.contains('has-description'));
+      place(anchor, panel, hasDescriptions ? { minWidth: 360 } : undefined);
       if (mode === 'inline') {
         watcher = new MutationObserver(() => {
           if (select.disabled || !connected(select)) close(false);

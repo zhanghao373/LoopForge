@@ -690,7 +690,7 @@ func (r *RunsRepo) loadRunHeavy(run *domain.Run) error {
 
 func (r *RunsRepo) loadArtifactMeta(run *domain.Run) error {
 	var rows []runArtifactRow
-	if err := r.DB.Select("id", "run_id", "node_id", "attempt", "name", "path", "media_type", "size_bytes", "sha256", "created_at").
+	if err := r.DB.Select("id", "run_id", "node_id", "attempt", "name", "path", "media_type", "size_bytes", "sha256", "created_at", "repository_dir").
 		Where("run_id = ?", run.ID).Find(&rows).Error; err != nil {
 		return err
 	}
@@ -1937,4 +1937,39 @@ func (r *RunsRepo) PutRunAtRevision(v domain.Run, revision int) error {
 	v.UpdatedAt = time.Now().UTC()
 	v.Revision++
 	return r.writeRun(v, revision)
+}
+
+// SetApprovalReviewAtRevision updates the waiting node's workspace binding.
+// A parked run can retain an expired execution lease. Review metadata can be
+// saved by the API without taking over execution or clearing run controls.
+func (r *RunsRepo) SetApprovalReviewAtRevision(run domain.Run, nodeID string, review *domain.ApprovalReview) error {
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		current, err := r.takeRunForUpdate(tx, run.ID)
+		if err != nil {
+			return err
+		}
+		if current.Revision != run.Revision || current.Generation != run.Generation ||
+			current.Status != "waiting" || current.PauseRequested || current.CancelRequested || current.WorkspaceCleaned != nil {
+			return ErrRunDecisionStale
+		}
+		var row runNodeRow
+		if err := tx.Where("run_id = ? AND node_id = ?", run.ID, nodeID).Take(&row).Error; err != nil {
+			return err
+		}
+		var node domain.NodeRun
+		if err := json.Unmarshal(row.Payload, &node); err != nil {
+			return err
+		}
+		if before := run.Nodes[nodeID]; before == nil || row.Status != "waiting_approval" ||
+			row.Attempt != before.Attempt || node.ReworkCount != before.ReworkCount {
+			return ErrRunDecisionStale
+		}
+		node.ApprovalReview = review
+		if err := tx.Model(&row).Update("payload", mustJSON(node)).Error; err != nil {
+			return err
+		}
+		return tx.Model(&current).Updates(map[string]any{
+			"revision": current.Revision + 1, "updated_at": time.Now().UTC(),
+		}).Error
+	})
 }

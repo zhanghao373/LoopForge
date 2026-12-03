@@ -215,15 +215,20 @@ func compileTaskPrompt(node domain.WorkflowNode, roleName, rolePrompt string, ga
 	b.WriteString("# 节点任务书\n\n")
 	writePromptSection(&b, "执行角色", roleName)
 	writePromptSection(&b, "任务说明", strings.TrimSpace(rolePrompt))
-	var deliverables []string
+	var deliverables, optional []string
 	for _, artifact := range node.ArtifactOutputs {
-		deliverables = append(deliverables, artifact.Name+"：在工作区创建 `"+artifact.Path+"`")
+		if artifact.Required {
+			deliverables = append(deliverables, artifact.Name+"：在工作区创建 `"+artifact.Path+"`")
+		} else {
+			optional = append(optional, artifact.Name+"：适用时在工作区创建 `"+artifact.Path+"`")
+		}
 	}
 	var criteria []string
 	for _, gate := range gates {
 		criteria = append(criteria, gate.Name+"必须通过，并保留真实命令证据")
 	}
 	writePromptList(&b, "交付物", deliverables)
+	writePromptList(&b, "按需产物", optional)
 	writePromptList(&b, "完成条件与门禁证据", criteria)
 	b.WriteString("## 失败反馈与重试\n\n")
 	strategy := map[string]string{"full_redo": "完整重做", "targeted_fix": "仅修复失败项"}[node.RetryStrategy]

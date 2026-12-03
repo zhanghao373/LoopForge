@@ -97,6 +97,8 @@ type linearMCPIssue struct {
 	} `json:"state"`
 }
 
+var linearMCPIssueFields = []string{"id", "uuid", "title", "description", "url", "priority", "updatedAt", "status", "statusType"}
+
 func (row linearMCPIssue) issue(filteredState string) LinearIssue {
 	issue := LinearIssue{
 		ID: row.ID, Identifier: row.Identifier, Title: row.Title, Description: row.Description,
@@ -166,9 +168,21 @@ func (l *LinearMCPOAuth) Issues(ctx context.Context, token, projectID string, fi
 		return nil, false, linearMCPError(err)
 	}
 	defer session.Close(ctx)
-	args := map[string]any{"project": projectID, "limit": 50}
+	args := map[string]any{"limit": 50, "fields": linearMCPIssueFields}
+	if projectID != "" {
+		args["project"] = projectID
+	}
 	if filter.State != "" {
 		args["state"] = filter.State
+	}
+	if filter.Assignee != "" {
+		args["assignee"] = filter.Assignee
+	}
+	if projectID == "" && filter.Query != "" {
+		args["query"] = filter.Query
+	}
+	if projectID == "" && filter.Priority != nil {
+		args["priority"] = *filter.Priority
 	}
 	query := strings.ToLower(filter.Query)
 	issues := make([]LinearIssue, 0)
@@ -204,4 +218,24 @@ func (l *LinearMCPOAuth) Issues(ctx context.Context, token, projectID string, fi
 		}
 		args["cursor"] = next
 	}
+}
+
+func (l *LinearMCPOAuth) SelectedIssues(ctx context.Context, token string, ids []string) ([]LinearIssue, error) {
+	session, err := l.open(ctx, token)
+	if err != nil {
+		return nil, linearMCPError(err)
+	}
+	defer session.Close(ctx)
+	issues := make([]LinearIssue, 0, len(ids))
+	for _, id := range ids {
+		var row linearMCPIssue
+		if err := session.Call(ctx, "get_issue", map[string]any{"id": id, "fields": linearMCPIssueFields}, &row); err != nil {
+			return nil, linearMCPError(err)
+		}
+		if id != row.ID && id != row.UUID {
+			return nil, errLinearMCPRequest
+		}
+		issues = append(issues, row.issue(""))
+	}
+	return issues, nil
 }

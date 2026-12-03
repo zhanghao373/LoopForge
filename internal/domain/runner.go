@@ -43,6 +43,7 @@ const (
 	RunnerTaskActionPushWorkBranch = "push_work_branch"
 	RunnerTaskActionIntegrate      = "integrate"
 	RunnerTaskActionAlignBaseline  = "align_baseline"
+	RunnerTaskActionLocalBranch    = "local_branch_delivery"
 )
 
 // RunnerVersionWorkBranchSync is the first runner version that executes the
@@ -82,6 +83,17 @@ const RunnerVersionConversationWorkspace = "0.8.0"
 const RunnerVersionConversationCLI = "0.10.1"
 
 const RunnerVersionLocalConversationAuth = "0.10.2"
+
+const RunnerVersionLocalBranchDelivery = "0.10.3"
+const RunnerVersionIsolatedLocalSources = "0.10.5"
+
+func (r Runner) SupportsIsolatedLocalSources() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionIsolatedLocalSources)
+}
+
+func (r Runner) SupportsLocalBranchDelivery() bool {
+	return versionAtLeast(r.RunnerVersion, RunnerVersionLocalBranchDelivery)
+}
 
 func (r Runner) SupportsLocalConversationAuth() bool {
 	return versionAtLeast(r.RunnerVersion, RunnerVersionLocalConversationAuth)
@@ -274,10 +286,21 @@ func (r Runner) SupportsProvider(provider string) bool {
 	return false
 }
 
+// SupportsRunnerLocalAuth reports whether a CLI can reuse its local login on
+// an owned execution machine instead of requiring a task-scoped API key.
+func SupportsRunnerLocalAuth(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "codex", "claude-code", "cursor", "agy":
+		return true
+	default:
+		return false
+	}
+}
+
 // RuntimeForcesPersonalAuth reports whether the provider must ignore legacy
 // runtime preferences because it only supports task-scoped credentials.
 func RuntimeForcesPersonalAuth(provider string) bool {
-	return IsAgentCLIKind(provider) && !strings.EqualFold(strings.TrimSpace(provider), "cursor")
+	return IsAgentCLIKind(provider) && !SupportsRunnerLocalAuth(provider)
 }
 
 func DefaultRuntimeAuthMode(provider string) string {
@@ -462,17 +485,22 @@ func publicRunnerRepository(repository RunnerRepository) RunnerRepository {
 // credentials are included only when the runtime selects personal credentials
 // and are scrubbed from durable storage when the task finishes.
 type RunnerInvocation struct {
-	LocalSourcePath  string                  `json:"localSourcePath,omitempty"`
-	LocalSourcePaths []string                `json:"localSourcePaths,omitempty"`
-	ArchivedFiles    []WorkspaceArtifactFile `json:"archivedFiles,omitempty"`
-	RunID            string                  `json:"runId,omitempty"`
-	NodeID           string                  `json:"nodeId,omitempty"`
-	InvocationID     string                  `json:"invocationId,omitempty"`
-	ResumeSessionID  string                  `json:"resumeSessionId,omitempty"`
-	GateResultPath   string                  `json:"gateResultPath,omitempty"`
-	Executor         ExecutorDefinition      `json:"executor"`
-	Agent            AgentDefinition         `json:"agent"`
-	Assets           AgentAssetBundle        `json:"assets"`
+	LocalSourcePath          string                  `json:"localSourcePath,omitempty"`
+	LocalSourcePaths         []string                `json:"localSourcePaths,omitempty"`
+	LocalBranchDelivery      bool                    `json:"localBranchDelivery,omitempty"`
+	LocalSourcesIsolated     bool                    `json:"localSourcesIsolated,omitempty"`
+	LocalSourceDirectory     string                  `json:"localSourceDirectory,omitempty"`
+	LocalDeliveryDirectories []string                `json:"localDeliveryDirectories,omitempty"`
+	ArchivedFiles            []WorkspaceArtifactFile `json:"archivedFiles,omitempty"`
+	RunID                    string                  `json:"runId,omitempty"`
+	NodeID                   string                  `json:"nodeId,omitempty"`
+	InvocationID             string                  `json:"invocationId,omitempty"`
+	ResumeSessionID          string                  `json:"resumeSessionId,omitempty"`
+	GateResultPath           string                  `json:"gateResultPath,omitempty"`
+	ReadOnlyWorkspace        bool                    `json:"readOnlyWorkspace,omitempty"`
+	Executor                 ExecutorDefinition      `json:"executor"`
+	Agent                    AgentDefinition         `json:"agent"`
+	Assets                   AgentAssetBundle        `json:"assets"`
 	// Artifacts are the node's artifact contracts: the runner uploads the
 	// content of each declared path when it completes, and the engine writes
 	// them into the run workspace so verification and handoff keep working.

@@ -36,7 +36,8 @@
   <link rel="stylesheet" href="/app/assistant-settings.css">
   <link rel="stylesheet" href="/preferences.css">
   <link rel="stylesheet" href="/app/sop-launch.css?v=20261126sources">
-  <link rel="stylesheet" href="/app/linear-import.css?v=20261126mcp">
+  <link rel="stylesheet" href="/app/linear-import.css?v=20261126preview">
+  <link rel="stylesheet" href="/app/code-review.css?v=20261203crv2">
   <link rel="stylesheet" href="/app/issues-list.css">
   <link rel="stylesheet" href="/app/requirement-wizard.css?v=20261116nosop">
   <link rel="stylesheet" href="/app/assets-harness.css">
@@ -79,6 +80,15 @@
         <svg class="agent-icon harness-icon" data-icon="chat" data-icon-motion="idle" width="18" height="18" aria-hidden="true" focusable="false"></svg>
         <span class="rail-label">对话</span>
       </a>
+      <button type="button" class="rail-btn nav" data-view="collaboration" data-tooltip="对话工作台" aria-label="对话工作台">
+        <svg class="agent-icon harness-icon" data-icon="home-start" data-icon-motion="idle" width="18" height="18" aria-hidden="true" focusable="false"></svg>
+        <span class="rail-label">对话工作台</span>
+      </button>
+      <button class="rail-btn nav" data-view="approvals" data-tooltip="注意力中心" aria-label="注意力中心">
+        <svg class="agent-icon harness-icon" data-icon="gate" data-icon-motion="idle" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="gate-shield" d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path class="gate-check agent-check-draw" pathLength="1" d="m9 12 2 2 4-4"/></svg>
+        <span class="rail-label">注意力中心</span>
+        <span id="approvalNavBadge" class="nav-badge" hidden></span>
+      </button>
       <button type="button" class="rail-btn nav" data-view="sops" data-nav-match="flow" data-tooltip="流程模板" aria-label="流程模板">
         <svg class="agent-icon harness-icon" data-icon="workflow" data-icon-motion="idle" width="18" height="18" aria-hidden="true" focusable="false"></svg>
         <span class="rail-label">流程模板</span>
@@ -86,11 +96,6 @@
       <button type="button" class="rail-btn nav" data-view="runs" data-tooltip="运行记录" aria-label="运行记录">
         <svg class="agent-icon harness-icon" data-icon="runs" data-icon-motion="idle" width="18" height="18" aria-hidden="true" focusable="false"></svg>
         <span class="rail-label">运行记录</span>
-      </button>
-      <button class="rail-btn nav" data-view="approvals" data-tooltip="待我确认" aria-label="待我确认">
-        <svg class="agent-icon harness-icon" data-icon="gate" data-icon-motion="idle" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="gate-shield" d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path class="gate-check agent-check-draw" pathLength="1" d="m9 12 2 2 4-4"/></svg>
-        <span class="rail-label">待我确认</span>
-        <span id="approvalNavBadge" class="nav-badge" hidden></span>
       </button>
     </nav>
 
@@ -148,9 +153,6 @@
       <button class="nav" data-view="dockerfiles" data-nav-match="environments sandboxes" data-nav-icon="layers"><span class="nav-icon"><svg class="agent-icon harness-icon" data-icon="layers" data-icon-motion="idle" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg></span><span class="nav-label">环境资产</span></button>
       <details class="secondary-navigation">
         <summary>其他功能</summary>
-        <button type="button" class="nav" data-view="collaboration">
-          <span class="nav-icon"><svg class="agent-icon harness-icon" data-icon="home-start" data-icon-motion="idle" width="15" height="15" aria-hidden="true" focusable="false"></svg></span><span class="nav-label">AI 工作台</span>
-        </button>
         <button type="button" class="nav" data-view="issues">
           <span class="nav-icon"><svg class="agent-icon harness-icon" data-icon="form" data-icon-motion="idle" width="15" height="15" aria-hidden="true" focusable="false"></svg></span><span class="nav-label">需求列表</span>
         </button>
@@ -349,15 +351,17 @@
       </div>
     </section>
 
-    <!-- 待我处理 -->
+    <!-- 注意力中心 -->
     <section id="approvalsView" class="view page-view">
       <div class="page-heading approvals-heading">
-        <div><p class="eyebrow">需要拍板</p><h1>待我确认</h1><p>流程跑到人工确认节点时会停在这里。你批准后继续，退回则按 SOP 返工。</p></div>
+        <div><p class="eyebrow">注意力管理</p><h1>注意力中心</h1><p>集中分诊对话外部命令授权、PR 代码评审、SOP 人工门禁、运行异常与后台完成回执。</p></div>
         <div class="heading-actions">
           <span class="live-state" id="approvalLiveState" title="列表不会自动刷新，点右侧按钮获取最新"><i></i> <span data-updated>未加载</span></span>
           <button id="refreshApprovals" class="button ghost" type="button"><svg class="agent-icon harness-icon" data-icon="refresh" width="14" height="14" aria-hidden="true" focusable="false"></svg>刷新</button>
         </div>
       </div>
+      <div id="attentionAmbientBar" class="at-ambient-bar" hidden></div>
+      <div id="attentionFilterBar" class="at-filter-bar" role="tablist" aria-label="注意力分类" hidden></div>
       <div id="approvalStats" class="approval-stats"></div>
       <div id="approvalBatch" class="approval-batch" hidden></div>
       <div id="approvalList" class="approval-list"></div>
@@ -965,7 +969,7 @@
 
   <div id="importTAPDModal" class="modal"><form id="importTAPDForm" class="modal-card"><button type="button" class="modal-close import-tapd-close">×</button><p class="eyebrow">外部需求</p><h2>导入 TAPD 工作项</h2><p class="modal-hint">支持 TAPD 需求、缺陷或任务链接，也可以粘贴「标题 + 链接」。导入时将读取 TAPD 最新标题和描述并写入当前项目。</p><label for="importTAPDURL">TAPD 链接或分享文本</label><textarea id="importTAPDURL" class="input" required rows="3" placeholder="【工作项标题】&#10;https://tapd.example.com/tapd_fe/…/story/detail/…"></textarea><label>SOP 流程</label><select id="importTAPDWorkflow" class="select"></select><label>代码仓库（可多选）</label><div id="importTAPDRepository" class="repo-picker"></div><p class="modal-hint">从下拉框添加仓库，点击标签可移除。导入前必须至少选择一个仓库。</p><label for="importTAPDBaseBranch">继续开发分支（可选）</label><input id="importTAPDBaseBranch" class="input" placeholder="留空从配置主分支新建工作分支" aria-describedby="importTAPDBaseBranchHint" autocomplete="off"><div id="importTAPDRepositoryBranches" class="repository-branches" hidden></div><p id="importTAPDBaseBranchHint" class="modal-hint">留空从配置主分支新建工作分支；填写时直接继续该已有分支，不新建。</p><div class="modal-actions"><button type="button" class="button ghost import-tapd-close">取消</button><button id="confirmImportTAPD" type="submit" class="button primary">导入</button></div></form></div>
 
-  <div id="runModal" class="modal"><div class="modal-card"><button class="modal-close">×</button><p class="eyebrow">手动运行</p><h2>发起流程运行</h2><p>选择 SOP 并提供任务输入，内容会注入使用 <code>{{input}}</code> 的 Agent 节点。</p><label class="modal-label" for="runWorkflowChoice">SOP 流程</label><select id="runWorkflowChoice" class="select"></select><label class="modal-label" for="runInput">任务输入</label><textarea id="runInput" placeholder="例如：实现用户登录接口，并补充单元测试"></textarea>
+  <div id="runModal" class="modal"><div class="modal-card"><button class="modal-close">×</button><p class="eyebrow">手动运行</p><h2>发起流程运行</h2><p id="runInputHint"></p><label class="modal-label" for="runWorkflowChoice">SOP 流程</label><select id="runWorkflowChoice" class="select"></select><label class="modal-label" for="runInput">任务输入</label><textarea id="runInput" aria-describedby="runInputHint" placeholder="例如：实现用户登录接口，并补充单元测试"></textarea>
     <details id="sopLaunchNodes" class="sop-launch-nodes" hidden>
       <summary id="sopLaunchNodeSummary">本次运行节点</summary>
       <div id="sopLaunchNodePresets" class="sop-launch-node-presets"></div>
@@ -987,6 +991,12 @@
           <button type="button" class="button ghost" id="sopLaunchBrowse">浏览目录</button>
         </div>
       </div>
+      <div id="sopLaunchSourceGroups" class="form-grid" hidden></div>
+      <label class="modal-hint" id="sopLaunchLocalBranchField" hidden>
+        <input id="sopLaunchLocalBranch" type="checkbox" checked>
+        验收后自动提交到新的本地开发分支
+      </label>
+      <p class="modal-hint" id="sopLaunchLocalBranchHint" hidden>升级本机 Runner 后可自动提交到本地开发分支。</p>
       <div id="sopLaunchDirectoryBrowser" class="sop-launch-directory-browser" hidden>
         <div class="sop-launch-directory-toolbar"><button class="button ghost small" type="button" id="sopLaunchParent">上一级</button><span id="sopLaunchDirectoryLabel"></span><button class="button ghost small" type="button" id="sopLaunchUseDirectory" disabled>添加此目录</button></div>
         <div id="sopLaunchDirectoryList"></div>
@@ -1051,7 +1061,7 @@
       <span id="linearMCPConnectionStatus">正在检查连接…</span>
       <button id="linearMCPConnect" class="button primary small" type="button" disabled>授权连接</button>
       <button id="linearMCPDisconnect" class="button ghost small" type="button" hidden>断开本地连接</button>
-      <small>使用 Linear 官方只读 MCP。在浏览器完成 OAuth 后，可直接在这里选择项目。</small>
+      <small>授权后可预览所有有权读取的需求，也可以按项目筛选。</small>
     </div>
     <div id="linearImportKeyPane" class="linear-import-form" hidden>
       <label for="linearImportKey">Linear 个人 API Key</label>
@@ -1064,6 +1074,7 @@
     <div class="linear-import-form linear-import-selection">
       <label for="linearImportProject">Linear 项目</label>
       <select id="linearImportProject" class="select" disabled><option value="">请先读取项目</option></select>
+      <small id="linearImportProjectStatus" role="status" hidden></small>
       <fieldset id="linearImportFilters" class="linear-import-filters" disabled>
         <label>状态
           <select id="linearImportState" class="select">
@@ -1073,6 +1084,11 @@
         <label>优先级
           <select id="linearImportPriority" class="select">
             <option value="">全部优先级</option><option value="1">紧急</option><option value="2">高</option><option value="3">中</option><option value="4">低</option><option value="0">未设置</option>
+          </select>
+        </label>
+        <label>经办人
+          <select id="linearImportAssignee" class="select">
+            <option value="">全部经办人</option><option value="me">分配给我</option><option value="null">未分配</option>
           </select>
         </label>
         <label class="linear-import-query">关键词
@@ -1338,7 +1354,7 @@
     </div>
   </div>
   <div id="revisionModal" class="modal"><div class="modal-card revision-card"><button type="button" class="modal-close" id="revisionClose">×</button><div class="wizard-head"><div><p class="eyebrow">版本历史</p><h2 id="revisionTitle">版本历史</h2><p>对比上一版并回退。回退会生成新版本，不会改已经跑完的记录。</p></div></div><div id="revisionList" class="revision-list"></div><pre id="revisionDiff" class="revision-diff">选择一个历史版本查看差异。</pre><div class="wizard-actions"><button type="button" class="button ghost" id="revisionClose2">关闭</button><button type="button" class="button primary" id="revisionRestore" disabled>回退到此版本</button></div></div></div>
-  <script src="/app.js?v=20261126linearmcp"></script>
+  <script src="/app.js?v=20261202crv"></script>
   <script src="/app/assistant-models.js?v=20261126mode"></script>
   <script src="/app/access.js?v=20261126mode"></script>
   <script src="/app/dashboards.js"></script>
@@ -1355,7 +1371,7 @@
   <script src="/app/hui-tooltip.js"></script>
   <script src="/app/git-ssh.js"></script>
   <script src="/app/issues.js?v=20261126linear"></script>
-  <script src="/app/linear-import.js?v=20261126mcp"></script>
+  <script src="/app/linear-import.js?v=20261126filters"></script>
   <script src="/app/issue-bulk-delete.js"></script>
   <script src="/app/sync-schedule.js?v=20261126mode"></script>
   <script src="/app/shared-schedules.js"></script>
@@ -1365,19 +1381,20 @@
   <script src="/app/flow-history.js?v=20261030fd2"></script>
   <script src="/app/flow-viewport.js?v=20261030fd2"></script>
   <script src="/app/flow-palette.js?v=20261126mode"></script>
-  <script src="/app/flows.js?v=20261126verifier"></script>
+  <script src="/app/flows.js?v=20261202crv"></script>
   <script src="/app/agents.js?v=20261126mode"></script>
   <script src="/app/mcp.js"></script>
   <script src="/app/assets.js"></script>
-  <script src="/app/verifiers.js"></script>
+  <script src="/app/verifiers.js?v=20261203crv2"></script>
   <script src="/app/skillhub.js"></script>
-  <script src="/app/runners.js?v=20261126launch"></script>
-  <script src="/app/runs.js?v=mcp-startup-log"></script>
+  <script src="/app/runners.js?v=20261203crv2"></script>
+  <script src="/app/runs.js?v=20261202crv"></script>
   <script src="/app/run-activation.js"></script>
-  <script src="/app/sop-launch.js?v=20261126sources"></script>
-  <script src="/app/workbench.js?v=20261126mode"></script>
+  <script src="/app/sop-launch.js?v=20261127sandboxdocs"></script>
+  <script src="/app/workbench.js?v=20261203crv2"></script>
   <script src="/app/git-ssh-keys.js"></script>
-  <script src="/app/approvals.js?v=20261126review"></script>
+  <script src="/app/approvals.js?v=20261202crv"></script>
+  <script src="/app/code-review.js?v=20261203crv2"></script>
   <script src="/app/obs-charts.js"></script>
   <script src="/app/observability.js"></script>
   <script src="/app/issue-drawer.js?v=20261126mode"></script>

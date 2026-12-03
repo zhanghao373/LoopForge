@@ -374,6 +374,7 @@ func (r *AssistantRepo) putAssistantSession(userID int64, v domain.AssistantSess
 		}
 		if old.Shared {
 			v.RunID = old.RunID
+			v.ReviewNodeID = old.ReviewNodeID
 			v.ProjectID = old.ProjectID
 			// The first generated title may replace a shared SOP label.
 			// Every other write keeps the title already stored.

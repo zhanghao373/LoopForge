@@ -67,6 +67,9 @@ func (codeBuddyProvider) Prepare(in providerInvocation) (CommandSpec, error) {
 	if in.Compiled.HasSkills {
 		argv = append(argv, "--plugin-dir", in.Compiled.AgentRoot)
 	}
+	if in.Options.ReadOnlyWorkspace {
+		argv = append(argv, "--disallowedTools", "Write,Edit,MultiEdit,NotebookEdit")
+	}
 	options := in.Options
 	if sessionID := strings.TrimSpace(in.Options.ResumeSessionID); sessionID != "" {
 		argv = append(argv, "--resume", sessionID)

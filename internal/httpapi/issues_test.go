@@ -54,6 +54,9 @@ func TestIssueDispatchCreatesTaskAndRun(t *testing.T) {
 	if !ok {
 		t.Fatal("dispatch did not create workflow run")
 	}
+	if !strings.HasPrefix(run.Input, "Implement audit log\n\nRecord mutations") {
+		t.Fatalf("missing the default issue input: %q", run.Input)
+	}
 	if !strings.Contains(run.Input, "需求身份（平台权威，禁止忽略）") || !strings.Contains(run.Input, "平台工作项：iss-audit") || !strings.Contains(run.Input, "来源：本地") || strings.Contains(run.Input, "回写") {
 		t.Fatalf("local issue identity missing from input: %s", run.Input)
 	}
@@ -233,6 +236,69 @@ func TestIssueDispatchUsesTriggerUserCredentials(t *testing.T) {
 	run, ok := s.Run(task.RunID)
 	if !ok || run.ExecutionContext.ResponsibleUserID != 88 {
 		t.Fatalf("run responsible=%d want trigger user 88", run.ExecutionContext.ResponsibleUserID)
+	}
+}
+
+func TestIssueDispatchUsesChosenRepositoryAndInputOnlyForThisRun(t *testing.T) {
+	t.Setenv("AGENTFLOW_SESSION_SECRET", "issue-dispatch-source-test")
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	operator := domain.User{ID: 88, LoginName: "operator"}
+	project := domain.Project{ID: "ownerless-source-picker", Name: "Ownerless project",
+		Members: []domain.ProjectMember{{UserID: operator.ID, Role: "member"}}}
+	workflow := domain.WorkflowDefinition{ID: "source-picker", ProjectID: project.ID, Name: "Source picker", SandboxProfileID: "local",
+		Nodes: []domain.WorkflowNode{{ID: "accept", Name: "Acceptance", Type: "approval"}}}
+	issue := domain.Issue{ID: "issue-source-picker", ProjectID: project.ID, Title: "Run with a different source",
+		Description: "Default description from the saved issue",
+		WorkflowID:  workflow.ID, RepositoryID: "original-source", RepositoryBranches: map[string]string{"original-source": "feature/existing"}}
+	for _, persist := range []func() error{
+		func() error { return store.PutUser(operator) },
+		func() error { return store.PutProject(project) },
+		func() error { return store.PutWorkflow(workflow) },
+		func() error {
+			return store.PutRunner(domain.Runner{ID: "source-runner", Name: "Mac", OwnerUserID: operator.ID, Status: domain.RunnerStatusOnline})
+		},
+		func() error {
+			return store.PutRepository(domain.Repository{ID: "original-source", ProjectID: project.ID, Name: "Original", CloneURL: "https://example.test/org/original.git", DefaultBranch: "main"})
+		},
+		func() error {
+			return store.PutRepository(domain.Repository{ID: "selected-source", ProjectID: project.ID, Name: "Selected", CloneURL: "https://example.test/org/selected.git", DefaultBranch: "main"})
+		},
+		func() error { return store.PutIssue(issue) },
+	} {
+		if err := persist(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker := engine.New(store, runtime.NewManager(t.TempDir()))
+	handler := New(store, worker, tracker.NewService(), "", "")
+	task := requestJSONAuthed[domain.Task](t, handler, operator, http.MethodPost, "/api/issues/"+issue.ID+"/dispatch", map[string]any{
+		"workflowId": workflow.ID, "repositoryId": "selected-source", "input": "  Run with a different source\n\n专门验收移动端  ",
+		"execution": map[string]any{"mode": "runner", "runnerId": "source-runner"},
+	}, http.StatusCreated)
+	t.Cleanup(func() { _ = worker.Cancel(task.RunID) })
+	run, ok := store.RunState(task.RunID)
+	if !ok || run.ExecutionContext.IssueID != issue.ID || run.ExecutionContext.ResponsibleUserID != operator.ID || run.ExecutionContext.ExecutionRunnerID != "source-runner" ||
+		len(run.Repositories) != 1 || run.Repositories[0].RepositoryID != "selected-source" || run.Repositories[0].RequireExistingWorkBranch {
+		t.Fatalf("run lost the selected source or issue linkage: %+v", run)
+	}
+	if !strings.HasPrefix(run.Input, "Run with a different source\n\n专门验收移动端\n\n") ||
+		!strings.Contains(run.Input, "平台工作项："+issue.ID) || !strings.Contains(run.Input, "Repository context (frozen)") ||
+		strings.Contains(run.Input, issue.Description) {
+		t.Fatalf("run lost its supplied input or trusted context: %q", run.Input)
+	}
+	after, _ := store.Issue(issue.ID)
+	if after.AssigneeUserID != 0 {
+		t.Fatalf("launch assigned the requirement to a different user: %d", after.AssigneeUserID)
+	}
+	if after.Title != issue.Title || after.Description != issue.Description {
+		t.Fatalf("launch changed the saved requirement: %q, %q", after.Title, after.Description)
+	}
+	if after.RepositoryID != "original-source" || after.WorkBranchForRepository("original-source") != "feature/existing" {
+		t.Fatalf("launch changed the issue's saved repository configuration: %+v", after)
 	}
 }
 

@@ -304,8 +304,8 @@ func TestAssistantConversationEngineKeepsLegacyExecutor(t *testing.T) {
 	if refusal := assistantEngineSwitchRefusal(assistantConversationEngine(reply, "codex"), "codex:gpt-5.4"); refusal != "" {
 		t.Fatal(refusal)
 	}
-	if refusal := assistantEngineSwitchRefusal(assistantConversationEngine(reply, "codex"), "default"); refusal == "" {
-		t.Fatal("expected refusal when a legacy codex session continues on CodeBuddy")
+	if refusal := assistantEngineSwitchRefusal(assistantConversationEngine(reply, "codex"), "default"); refusal != "" {
+		t.Fatalf("unexpected refusal when switching conversation CLI: %s", refusal)
 	}
 }
 

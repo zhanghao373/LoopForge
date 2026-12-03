@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -21,9 +21,14 @@ type request struct {
 }
 
 type finding struct {
-	Severity string `json:"severity,omitempty"`
-	Title    string `json:"title"`
-	Evidence string `json:"evidence,omitempty"`
+	Severity     string `json:"severity,omitempty"`
+	Title        string `json:"title"`
+	Evidence     string `json:"evidence,omitempty"`
+	Repository   string `json:"repository,omitempty"`
+	Path         string `json:"path,omitempty"`
+	StartLine    int    `json:"startLine,omitempty"`
+	EndLine      int    `json:"endLine,omitempty"`
+	SuggestedFix string `json:"suggestedFix,omitempty"`
 }
 
 type gateResult struct {
@@ -32,6 +37,7 @@ type gateResult struct {
 	ActionRequired string    `json:"actionRequired"`
 	Summary        string    `json:"summary"`
 	Findings       []finding `json:"findings"`
+	ReworkTargets  []string  `json:"reworkTargets,omitempty"`
 }
 
 var inputSchema = map[string]any{
@@ -43,14 +49,24 @@ var inputSchema = map[string]any{
 		"reason":         map[string]any{"type": "string", "minLength": 1, "maxLength": 4000},
 		"actionRequired": map[string]any{"type": "string", "maxLength": 4000},
 		"summary":        map[string]any{"type": "string", "maxLength": 4000},
+		"reworkTargets": map[string]any{
+			"type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true,
+			"description": "For rework only. Choose upstream node IDs from the allowed targets in the node instructions.",
+			"items":       map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
+		},
 		"findings": map[string]any{
 			"type": "array", "maxItems": 50,
 			"items": map[string]any{
 				"type": "object", "additionalProperties": false, "required": []string{"title"},
 				"properties": map[string]any{
-					"severity": map[string]any{"type": "string", "maxLength": 64},
-					"title":    map[string]any{"type": "string", "minLength": 1, "maxLength": 500},
-					"evidence": map[string]any{"type": "string", "maxLength": 4000},
+					"severity":     map[string]any{"type": "string", "maxLength": 64},
+					"title":        map[string]any{"type": "string", "minLength": 1, "maxLength": 500},
+					"evidence":     map[string]any{"type": "string", "maxLength": 4000},
+					"repository":   map[string]any{"type": "string", "maxLength": 200},
+					"path":         map[string]any{"type": "string", "maxLength": 1000},
+					"startLine":    map[string]any{"type": "integer", "minimum": 0},
+					"endLine":      map[string]any{"type": "integer", "minimum": 0},
+					"suggestedFix": map[string]any{"type": "string", "maxLength": 4000},
 				},
 			},
 		},
@@ -144,7 +160,7 @@ func decodeResult(raw json.RawMessage) (gateResult, string) {
 	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return gateResult{}, "arguments must be an object"
 	}
-	allowed := map[string]bool{"decision": true, "reason": true, "actionRequired": true, "summary": true, "findings": true}
+	allowed := map[string]bool{"decision": true, "reason": true, "actionRequired": true, "summary": true, "findings": true, "reworkTargets": true}
 	var unknown []string
 	for key := range fields {
 		if !allowed[key] {
@@ -160,7 +176,10 @@ func decodeResult(raw json.RawMessage) (gateResult, string) {
 		if string(rawFindings) == "null" || json.Unmarshal(rawFindings, &items) != nil {
 			return gateResult{}, "findings must be an array with at most 50 items"
 		}
-		allowedFinding := map[string]bool{"severity": true, "title": true, "evidence": true}
+		allowedFinding := map[string]bool{
+			"severity": true, "title": true, "evidence": true,
+			"repository": true, "path": true, "startLine": true, "endLine": true, "suggestedFix": true,
+		}
 		for _, item := range items {
 			for key := range item {
 				if !allowedFinding[key] {
@@ -180,6 +199,18 @@ func decodeResult(raw json.RawMessage) (gateResult, string) {
 	case "pass", "rework", "fail", "human":
 	default:
 		return gateResult{}, "decision must be pass, rework, fail, or human"
+	}
+	if _, supplied := fields["reworkTargets"]; supplied {
+		if result.Decision != "rework" || len(result.ReworkTargets) == 0 || len(result.ReworkTargets) > 10 {
+			return gateResult{}, "reworkTargets requires a rework decision and 1 to 10 node IDs"
+		}
+		seen := make(map[string]bool, len(result.ReworkTargets))
+		for _, target := range result.ReworkTargets {
+			if target == "" || target != strings.TrimSpace(target) || len(target) > 200 || seen[target] {
+				return gateResult{}, "reworkTargets must contain distinct valid node IDs"
+			}
+			seen[target] = true
+		}
 	}
 	result.Reason = strings.TrimSpace(result.Reason)
 	if result.Reason == "" {
@@ -215,6 +246,15 @@ func decodeResult(raw json.RawMessage) (gateResult, string) {
 		}
 		if len(result.Findings[i].Evidence) > 4000 {
 			return gateResult{}, "finding evidence is invalid"
+		}
+		result.Findings[i].Repository = strings.TrimSpace(result.Findings[i].Repository)
+		result.Findings[i].Path = strings.TrimSpace(result.Findings[i].Path)
+		result.Findings[i].SuggestedFix = strings.TrimSpace(result.Findings[i].SuggestedFix)
+		if len(result.Findings[i].Repository) > 200 || len(result.Findings[i].Path) > 1000 || len(result.Findings[i].SuggestedFix) > 4000 {
+			return gateResult{}, "finding location or suggestedFix is too long"
+		}
+		if result.Findings[i].StartLine < 0 || result.Findings[i].EndLine < 0 || (result.Findings[i].EndLine > 0 && result.Findings[i].StartLine > 0 && result.Findings[i].EndLine < result.Findings[i].StartLine) {
+			return gateResult{}, "finding line range is invalid"
 		}
 	}
 	return result, ""

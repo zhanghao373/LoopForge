@@ -36,6 +36,11 @@ func (codexProvider) Prepare(in providerInvocation) (CommandSpec, error) {
 		// The outer Docker, bwrap or seatbelt sandbox owns isolation.
 		// Nesting Codex's sandbox inside it can prevent tool execution.
 		argv = withCodexSandboxMode(argv, "danger-full-access")
+	} else if in.Options.ReadOnlyWorkspace {
+		argv = withCodexSandboxMode(argv, "read-only")
+	}
+	if in.Options.ReadOnlyWorkspace {
+		argv = append(argv, "-c", "features.apply_patch_freeform=false")
 	}
 	if sessionID := strings.TrimSpace(in.Options.ResumeSessionID); sessionID != "" {
 		// `resume` is a subcommand of `codex exec`; all exec options must precede it.

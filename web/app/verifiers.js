@@ -25,7 +25,9 @@ function verifierAssetPane(a){
     <div data-verifier-review ${a.review?'':'hidden'}>
       <label class="asset-field-label" for="verifierExecutor">评审执行器</label>
       <select id="verifierExecutor" name="reviewExecutor" class="asset-select">
-        <option value="codex" ${a.review?.executorId!=='claude-code'?'selected':''}>Codex</option>
+        <option value="codex" ${!a.review?.executorId||a.review.executorId==='codex'?'selected':''}>Codex</option>
+        <option value="cursor" ${a.review?.executorId==='cursor'?'selected':''}>Cursor CLI</option>
+        <option value="agy" ${a.review?.executorId==='agy'?'selected':''}>Antigravity</option>
         <option value="claude-code" ${a.review?.executorId==='claude-code'?'selected':''}>Claude Code</option>
       </select>
       <label class="asset-field-label" for="verifierModel">评审模型</label>
@@ -57,14 +59,17 @@ function bindVerifierAssetForm(form){
       :'模型会读取本次任务和指定的节点产物。';
   };
   const syncModels=()=>{
-    const names=fields.reviewExecutor.value==='claude-code'?'claude':'codex';
+    const catalog=fields.reviewExecutor.value==='claude-code'?'claude':fields.reviewExecutor.value;
     form.querySelector('#verifierReviewModels').replaceChildren(
-      ...agentModelItems(names,'').filter(item=>item.id&&item.id!==AGENT_CUSTOM_MODEL).map(item=>new Option(item.name||item.id,item.id))
+      ...agentModelItems(catalog,'').filter(item=>item.id&&item.id!==AGENT_CUSTOM_MODEL).map(item=>new Option(item.name||item.id,item.id))
     );
   };
   fields.scriptEnabled.addEventListener('change',syncStages);
   fields.reviewEnabled.addEventListener('change',syncStages);
-  fields.reviewExecutor.addEventListener('change',syncModels);
+  fields.reviewExecutor.addEventListener('change',()=>{
+    fields.reviewModel.value='';
+    syncModels();
+  });
   syncStages();
   syncModels();
   void loadExecutorModelCatalogs().then(()=>{if(form.contains(fields.reviewEnabled))syncModels()});

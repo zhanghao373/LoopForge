@@ -57,6 +57,11 @@
 }
 .linear-import-preview li + li { border-top: 1px solid var(--line); }
 .linear-import-preview li span { overflow-wrap: anywhere; }
+.linear-import-pick {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
 .linear-import-actions { flex-wrap: wrap; }
 #issuesView .issue-source-chip.tone-linear {
   border-color: transparent;

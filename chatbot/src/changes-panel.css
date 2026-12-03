@@ -93,6 +93,71 @@
   color: var(--muted);
 }
 
+.chat-shell .artifact-panel .changes-local-worktree {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  background: color-mix(in srgb, var(--subtle) 60%, var(--surface));
+}
+.chat-shell .artifact-panel .changes-local-meta {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-shell .artifact-panel .changes-local-meta strong {
+  color: var(--text);
+  font-weight: 500;
+}
+.chat-shell .artifact-panel .changes-local-meta code {
+  border-radius: 5px;
+  padding: 1px 6px;
+  background: var(--subtle);
+  color: var(--text);
+  font-size: 11px;
+}
+.chat-shell .artifact-panel .changes-deliver-btn {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.chat-shell .artifact-panel .changes-deliver-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.chat-shell .artifact-panel .changes-deliver-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.chat-shell .artifact-panel .changes-local-feedback {
+  width: 100%;
+  margin: 0;
+  font-size: 11.5px;
+}
+.chat-shell .artifact-panel .changes-local-feedback.is-ok {
+  color: #1a7f37;
+}
+[data-theme="dark"] .chat-shell .artifact-panel .changes-local-feedback.is-ok {
+  color: #6bc46d;
+}
+.chat-shell .artifact-panel .changes-local-feedback.is-error {
+  color: var(--error);
+}
+
 .chat-shell .artifact-panel .changes-list {
   display: flex;
   flex-direction: column;

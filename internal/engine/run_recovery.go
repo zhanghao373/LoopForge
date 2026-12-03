@@ -282,6 +282,12 @@ func (e *Engine) Drain(ctx context.Context) error {
 	for _, cancel := range cancels {
 		cancel()
 	}
+	e.codeReviewCancels.Range(func(_, value any) bool {
+		if fn, ok := value.(context.CancelFunc); ok && fn != nil {
+			fn()
+		}
+		return true
+	})
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {

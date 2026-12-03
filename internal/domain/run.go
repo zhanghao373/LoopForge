@@ -139,29 +139,58 @@ func (r *Run) UnmarshalJSON(raw []byte) error {
 }
 
 type NodeRun struct {
-	NodeID          string      `json:"nodeId"`
-	Status          string      `json:"status"`
-	Attempt         int         `json:"attempt"`
-	ReworkCount     int         `json:"reworkCount"`
-	SandboxID       string      `json:"sandboxId,omitempty"`
-	Output          string      `json:"output,omitempty"`
-	Error           string      `json:"error,omitempty"`
-	Provider        string      `json:"provider,omitempty"`
-	Model           string      `json:"model,omitempty"`
-	SessionID       string      `json:"sessionId,omitempty"`
-	ResumeSessionID string      `json:"resumeSessionId,omitempty"`
-	A2ATaskID       string      `json:"a2aTaskId,omitempty"`
-	Activity        string      `json:"activity,omitempty"`
-	Feedback        string      `json:"feedback,omitempty"`
-	Guidance        string      `json:"guidance,omitempty"`
-	Usage           TokenUsage  `json:"usage"`
-	UsageSessionID  string      `json:"usageSessionId,omitempty"`
-	UsageCursor     TokenUsage  `json:"usageCursor,omitempty"`
-	ToolCalls       int         `json:"toolCalls"`
-	GateResult      *GateResult `json:"gateResult,omitempty"`
-	ChildRunID      string      `json:"childRunId,omitempty"`
-	StartedAt       time.Time   `json:"startedAt,omitzero"`
-	FinishedAt      time.Time   `json:"finishedAt,omitzero"`
+	NodeID          string          `json:"nodeId"`
+	Status          string          `json:"status"`
+	Attempt         int             `json:"attempt"`
+	ReworkCount     int             `json:"reworkCount"`
+	ReworksByGate   map[string]int  `json:"reworksByGate,omitempty"` // target-side counts for gates that select their rework targets
+	SandboxID       string          `json:"sandboxId,omitempty"`
+	Output          string          `json:"output,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	Provider        string          `json:"provider,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	SessionID       string          `json:"sessionId,omitempty"`
+	ResumeSessionID string          `json:"resumeSessionId,omitempty"`
+	A2ATaskID       string          `json:"a2aTaskId,omitempty"`
+	Activity        string          `json:"activity,omitempty"`
+	Feedback        string          `json:"feedback,omitempty"`
+	Guidance        string          `json:"guidance,omitempty"`
+	Usage           TokenUsage      `json:"usage"`
+	UsageSessionID  string          `json:"usageSessionId,omitempty"`
+	UsageCursor     TokenUsage      `json:"usageCursor,omitempty"`
+	ToolCalls       int             `json:"toolCalls"`
+	GateResult      *GateResult     `json:"gateResult,omitempty"`
+	ChildRunID      string          `json:"childRunId,omitempty"`
+	StartedAt       time.Time       `json:"startedAt,omitzero"`
+	FinishedAt      time.Time       `json:"finishedAt,omitzero"`
+	ApprovalReview  *ApprovalReview `json:"approvalReview,omitempty"`
+}
+
+type ApprovalReview struct {
+	SessionID string               `json:"sessionId"`
+	Files     []ApprovalReviewFile `json:"files"`
+}
+
+type ApprovalReviewFile struct {
+	ArtifactID string `json:"artifactId"`
+	Path       string `json:"path"`
+}
+
+func (r Run) ApprovalReviewWaiting(nodeID string) bool {
+	n := r.Nodes[nodeID]
+	return r.Status == "waiting" && r.WorkspaceCleanedAt.IsZero() && !r.PauseRequested && !r.CancelRequested && !r.HasActiveNode() &&
+		n != nil && n.Status == "waiting_approval"
+}
+
+func (r Run) ActiveApprovalReview(nodeID, sessionID string) *ApprovalReview {
+	if !r.ApprovalReviewWaiting(nodeID) {
+		return nil
+	}
+	review := r.Nodes[nodeID].ApprovalReview
+	if review == nil || review.SessionID != sessionID {
+		return nil
+	}
+	return review
 }
 
 // GateResult is the structured terminal decision submitted by an Agent through
@@ -172,12 +201,18 @@ type GateResult struct {
 	ActionRequired string        `json:"actionRequired,omitempty"`
 	Summary        string        `json:"summary,omitempty"`
 	Findings       []GateFinding `json:"findings,omitempty"`
+	ReworkTargets  []string      `json:"reworkTargets,omitempty"`
 }
 
 type GateFinding struct {
-	Severity string `json:"severity,omitempty"`
-	Title    string `json:"title"`
-	Evidence string `json:"evidence,omitempty"`
+	Severity     string `json:"severity,omitempty"`
+	Title        string `json:"title"`
+	Evidence     string `json:"evidence,omitempty"`
+	Repository   string `json:"repository,omitempty"`
+	Path         string `json:"path,omitempty"`
+	StartLine    int    `json:"startLine,omitempty"`
+	EndLine      int    `json:"endLine,omitempty"`
+	SuggestedFix string `json:"suggestedFix,omitempty"`
 }
 
 type TokenUsage struct {

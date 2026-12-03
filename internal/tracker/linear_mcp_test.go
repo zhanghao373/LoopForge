@@ -100,6 +100,19 @@ func TestLinearMCPOAuthAndReadTools(t *testing.T) {
 				return jsonResponse(200, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":%s}}`, rpc.ID, data)), nil
 			}
 			args := rpc.Params.Arguments
+			if rpc.Params.Name == "get_issue" {
+				if args["id"] != "74caf43a-527b-4746-98e2-8cae9899e1e0" {
+					t.Fatalf("get_issue received unexpected id: %v", args["id"])
+				}
+				return jsonResponse(200, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":%s}}`, rpc.ID, issue)), nil
+			}
+			if rpc.Params.Name == "list_issues" && args["project"] == nil {
+				if args["assignee"] != "null" || args["query"] != "审计" {
+					t.Fatalf("unexpected cross-project filters: %+v", args)
+				}
+				data := `{"issues":[` + issue + `],"hasNextPage":false}`
+				return jsonResponse(200, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":%s}}`, rpc.ID, data)), nil
+			}
 			if rpc.Params.Name != "list_issues" || args["project"] != projectID || args["state"] != "started" {
 				t.Fatalf("issue request didn't respect project and status: %+v", rpc.Params)
 			}
@@ -144,7 +157,15 @@ func TestLinearMCPOAuthAndReadTools(t *testing.T) {
 	if err != nil || more || len(issues) != 1 || issues[0].ID != "74caf43a-527b-4746-98e2-8cae9899e1e0" || issues[0].Identifier != "DEV-1" || issues[0].State.Type != "started" {
 		t.Fatalf("list issues: %+v %v %v", issues, more, err)
 	}
-	if strings.Join(toolCalls, ",") != "list_projects,list_issues,list_issues" {
+	workspace, more, err := l.Issues(ctx, grant.AccessToken, "", LinearIssueFilter{Assignee: "null", Query: "审计"}, true)
+	if err != nil || more || len(workspace) != 1 || workspace[0].ID != issues[0].ID {
+		t.Fatalf("cross-project preview: %+v %v %v", workspace, more, err)
+	}
+	picked, err := l.SelectedIssues(ctx, grant.AccessToken, []string{workspace[0].ID})
+	if err != nil || len(picked) != 1 || picked[0] != workspace[0] {
+		t.Fatalf("selected import: %+v %v", picked, err)
+	}
+	if strings.Join(toolCalls, ",") != "list_projects,list_issues,list_issues,list_issues,get_issue" {
 		t.Fatalf("unexpected tools called: %v", toolCalls)
 	}
 }

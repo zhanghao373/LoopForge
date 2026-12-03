@@ -1537,21 +1537,32 @@ assert.equal(changeCode({index:'M', worktree:' '}), 'M');
 assert.equal(changeCode({index:' ', worktree:'?'}), 'U');
 assert.equal(shouldDiffChange({index:'M', worktree:' '}), true);
 assert.equal(shouldDiffChange({index:' ', worktree:'?'}), false);
-const grouped = repositoriesFromChanges([{path:'a/main.go', repository:'a'}, {path:'b/app.ts', repository:'b'}], [{path:'a', type:'directory'}, {path:'b', type:'directory'}]);
-assert.equal(grouped.length, 2);
-assert.equal(grouped[0].name, 'a');
-assert.equal(grouped[1].name, 'b');
-const rootGit = repositoriesFromChanges([{path:'e2e-cases.md'}, {path:'docs/readme.md'}], [{path:'docs', type:'directory'}, {path:'e2e-cases.md', type:'file'}]);
+const grouped = repositoriesFromChanges([{path:'sources/backend/app.ts', repository:'sources/backend'}, {path:'sources/frontend/app.ts', repository:'sources/frontend'}, {path:'report.md', repository:'workspace'}], ['sources/backend', 'sources/frontend']);
+assert.deepEqual(grouped.map(repo => [repo.name, repo.changes.map(change => change.path)]), [
+  ['sources/backend', ['sources/backend/app.ts']],
+  ['sources/frontend', ['sources/frontend/app.ts']],
+  ['workspace', ['report.md']]
+]);
+const rootGit = repositoriesFromChanges([{path:'e2e-cases.md'}, {path:'docs/readme.md'}]);
 assert.equal(rootGit.length, 1);
 assert.equal(rootGit[0].name, 'workspace');
 assert.equal(sourceControlRootPath('workspace'), '/');
 assert.equal(sourceControlRootPath('.'), '/');
 assert.equal(sourceControlRootPath('demodns-web'), '/demodns-web');
-eval(extension.slice(extension.indexOf('function changesForRepo('), extension.indexOf('function changesSignature(')));
-assert.equal(changesForRepo([{path:'e2e-cases.md'}, {path:'a/main.go', repository:'a'}], 'workspace').length, 1);
-assert.equal(changesForRepo([{path:'e2e-cases.md'}, {path:'a/main.go', repository:'a'}], 'a').length, 1);
-eval(extension.slice(extension.indexOf('function changesSignature('), extension.indexOf('function applyRepoChanges(')));
+eval(extension.slice(extension.indexOf('function changesSignature('), extension.indexOf('function snapshotFileEvents(')));
 assert.equal(changesSignature([{path:'b',index:'M',worktree:' '},{path:'a',index:' ',worktree:'M'}]), changesSignature([{path:'a',index:' ',worktree:'M'},{path:'b',index:'M',worktree:' '}]));
+{
+  const vscodeStub = { FileChangeType: { Changed: 1, Deleted: 3 }, Uri: { from: input => input } };
+  const script = extension.slice(extension.indexOf('function workspaceUri('), extension.indexOf('function changeResourceDecorations('))
+    + extension.slice(extension.indexOf('function snapshotFileEvents('), extension.indexOf('function applyRepoChanges('));
+  const events = new Function('vscode', 'changeCode', script + '; return snapshotFileEvents;')(vscodeStub, changeCode);
+  const backend = { path: 'sources/backend/app.ts', revision: '1', worktree: 'M' };
+  const frontend = { path: 'sources/frontend/app.ts', revision: '1', worktree: 'M' };
+  assert.deepEqual(events('run-1', [backend, frontend], [backend, { ...frontend, revision: '2' }]), [
+    { type: 1, uri: { scheme: 'agentflow', authority: 'run-1', path: '/sources/frontend/app.ts' } }
+  ]);
+}
+
 assert.notEqual(changesSignature([{path:'a',index:' ',worktree:'M'}]), changesSignature([]));
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
@@ -2540,7 +2551,7 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 		t.Fatal("the shared rail must contain a single conversation destination")
 	}
 	last := -1
-	for _, view := range []string{"sops", "runs", "approvals", "settings"} {
+	for _, view := range []string{"collaboration", "approvals", "sops", "runs", "settings"} {
 		needle := `data-view="` + view + `"`
 		index := strings.Index(railNav, needle)
 		if index <= last {
@@ -2548,13 +2559,13 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 		}
 		last = index
 	}
-	for _, view := range []string{"collaboration", "issues", "observability", "aiSchedules", "runners"} {
+	for _, view := range []string{"issues", "observability", "aiSchedules", "runners"} {
 		needle := `data-view="` + view + `"`
 		if strings.Contains(railNav, needle) || !strings.Contains(settingsNav, needle) {
 			t.Fatalf("%s must live in the secondary navigation", view)
 		}
 	}
-	for _, view := range []string{"sops", "runs"} {
+	for _, view := range []string{"collaboration", "sops", "runs"} {
 		if strings.Contains(settingsNav, `data-view="`+view+`"`) {
 			t.Fatalf("%s must have a single desktop entry", view)
 		}

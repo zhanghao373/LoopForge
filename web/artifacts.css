@@ -29,6 +29,7 @@
 .artifact-toolbar-right{display:flex;align-items:center;gap:8px}
 
 .artifact-body{flex:1 1 0%!important;min-height:0!important;overflow-y:auto!important;overflow-x:hidden!important;padding:24px 28px;background:var(--panel);color:var(--text);overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.artifact-image{display:block;max-width:100%;height:auto;margin:0 auto}
 .artifact-content{margin:0;padding:0;white-space:pre-wrap;word-break:break-word;font:12px/1.7 var(--mono);color:var(--text)}
 .artifact-loading{padding:60px 0;text-align:center;color:var(--muted-2);font-size:13px}
 

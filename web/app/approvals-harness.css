@@ -279,3 +279,97 @@
   background: var(--hui-accent-soft);
 }
 #approvalsView .ap-review-file small { color: var(--hui-muted); font-weight: 400; }
+
+/* ---------- Unified Attention Center extensions ---------- */
+#approvalsView .at-ambient-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--hui-border);
+  border-radius: 11px;
+  background: var(--hui-canvas);
+}
+#approvalsView .at-ambient-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--hui-muted);
+  font: 400 13px/1.4 var(--hui-sans);
+}
+#approvalsView .at-ambient-summary b {
+  color: var(--hui-text);
+  font-weight: 500;
+}
+#approvalsView .at-ambient-summary .hui-lamp {
+  background: var(--hui-info);
+}
+#approvalsView .at-ambient-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#approvalsView .at-ambient-pill {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--hui-border);
+  border-radius: 999px;
+  background: var(--hui-surface);
+  color: var(--hui-text);
+  font: 500 12px/1 var(--hui-sans);
+  cursor: pointer;
+}
+#approvalsView .at-ambient-pill:hover {
+  background: var(--hui-soft);
+}
+
+#approvalsView .at-filter-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 3px;
+  border: 1px solid var(--hui-border);
+  border-radius: 10px;
+  background: var(--hui-canvas);
+}
+#approvalsView .at-filter-tab {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--hui-muted);
+  font: 500 12.5px/1 var(--hui-sans);
+  cursor: pointer;
+}
+#approvalsView .at-filter-tab:hover {
+  color: var(--hui-text);
+}
+#approvalsView .at-filter-tab.active {
+  background: var(--hui-surface);
+  color: var(--hui-text);
+  box-shadow: var(--hui-panel-shadow);
+}
+
+#approvalsView .at-cr-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+#approvalsView .at-cmd-pre {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hui-border);
+  border-radius: 7px;
+  background: var(--hui-surface);
+  color: var(--hui-text);
+  font: 400 12px/1.5 var(--hui-mono);
+  white-space: pre-wrap;
+  word-break: break-all;
+}

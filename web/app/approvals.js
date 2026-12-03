@@ -19,12 +19,36 @@ function reworkTarget(node,nodes){
   if(!id)return null;
   return {id,name:(nodes||[]).find(n=>n.id===id)?.name||id};
 }
+function suggestedReworkTargets(node,nr,nodes){
+  const targets=nr?.gateResult?.reworkTargets;
+  if(nr?.status!=='waiting_approval'||nr.gateResult?.decision!=='rework'||!targets?.length||!targets.every(id=>node?.reworkTargets?.includes(id)))return [];
+  return targets.map(id=>(nodes||[]).find(n=>n.id===id)?.name||id);
+}
+function suggestedReworkButtonHTML(runId,nodeId,nr,small=false){
+  return `<button type="button" class="button primary${small?' small':''}" data-confirm-rework="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-attempt="${escapeHTML(String(nr.attempt))}" data-rework-count="${escapeHTML(String(nr.reworkCount||0))}">确认退回返工</button>`;
+}
+async function confirmSuggestedRework(button){
+  const {confirmRework,node,attempt,reworkCount}=button.dataset;
+  button.disabled=true;
+  try{
+    await runAction(confirmRework,'reject',{nodeId:node,useSuggestedTargets:true,context:readHumanContext(button),expected:{status:'waiting_approval',attempt:Number(attempt),reworkCount:Number(reworkCount)}});
+    if($('#approvalsView')?.classList.contains('active'))await renderApprovals(true);
+    if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop');
+  }finally{button.disabled=false}
+}
 function queuedRunActionBlocked(runId){if(cachedRun(runId)?.status!=='queued')return false;toast('运行正在排队，请先取消排队','err');return true}
+function isCodeReviewWorkflowNode(node){return node?.type==='agent'&&node?.interactionMode==='code_review'}
 function waitingActionButtons(runId,nodeId,nr,node,nodes){
   if(cachedRun(runId)?.status==='queued')return '';
+  if(suggestedReworkTargets(node,nr,nodes).length)return `${suggestedReworkButtonHTML(runId,nodeId,nr,true)}<button class="button ghost small" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">补充信息，重跑当前节点</button>`;
   if(turnsExhausted(nr))return `<button class="button primary small" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">重试本节点</button><button class="button danger-outline small" data-decline-retry="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">不重试</button>`;
   const target=reworkTarget(node,nodes);
   const rework=target?`<button class="button ghost small" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}">${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
+  if(isCodeReviewWorkflowNode(node)){
+    const openLabel=typeof lfT==='function'?lfT('打开代码评审台','Open Code Review'):'打开代码评审台';
+    const passLabel=typeof lfT==='function'?lfT('直接完成评审','Approve & Continue'):'直接完成评审';
+    return `<button type="button" class="button primary small" data-open-code-review="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${openLabel}</button><button class="button ghost small" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">${passLabel}</button>${rework}`;
+  }
   return `<button class="button primary small" data-approve="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">确认通过，继续下游</button><button class="button ghost small" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">补充信息，重跑当前节点</button>${rework}`;
 }
 // approvalWaitReason 说明人工门禁为什么停下：哪些上一步已完成待检查、确认后继续哪一步、
@@ -54,6 +78,10 @@ function humanGateSectionsHTML(nr,run,node){
   }
   const gate=nr?.gateResult;
   const sections=[];
+  const targets=suggestedReworkTargets(node,nr,run?.workflowSnapshot?.nodes);
+  if(targets.length){
+    sections.push(`<div class="callout-section"><strong class="callout-label">待确认的返工节点</strong><p class="callout-text">${escapeHTML(targets.join('、'))}。确认后重跑这些节点及其下游。</p></div>`);
+  }
   if(gate){
     if(gate.actionRequired){
       sections.push(`<div class="callout-section"><strong class="callout-label">需要确认</strong><p class="callout-text">${escapeHTML(gate.actionRequired)}</p></div>`);
@@ -77,6 +105,7 @@ function humanGateSectionsHTML(nr,run,node){
     const err=nr?.error||nr?.feedback||'门禁未通过。请看产物和日志后决定。';
     sections.push(`<div class="callout-section"><strong class="callout-label">判断依据</strong><p class="callout-text">${escapeHTML(err)}</p></div>`);
   }
+
   return sections.join('');
 }
 function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,reviewFiles=''){
@@ -233,18 +262,27 @@ function pausedRunPanelHTML(run){
   const resumeLabel='直接继续';
   return `<div class="approval-callout paused-run-callout" data-human-context-root><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">运行已暂停</span><b class="callout-title">流程已暂停执行</b></div></div><div class="callout-content"><p class="callout-text">${detail}</p></div>${agentPaused?humanContextFieldHTML():''}<div class="ap-buttons"><button class="button primary" data-resume-paused="${escapeHTML(run.id)}">${resumeLabel}</button>${passButton}${refreshRunSOPButtonHTML(run)}</div></div>`;
 }
-function approvalCalloutHTML(node,nr,nodes){
-  nodes=nodes||state.activeRun?.workflowSnapshot?.nodes||[];
+function approvalCalloutHTML(node,nr,nodes,runId){
+  const activeRun=typeof state!=='undefined'?state.activeRun:null;
+  if(runId===undefined)runId=activeRun?.id;
+  nodes=nodes||activeRun?.workflowSnapshot?.nodes||[];
   const field=isScriptWorkflowNode(node)?'':humanContextFieldHTML();
   const nodeTitle=escapeHTML(node?.name||node?.id||'当前节点');
   const gate=nr?.gateResult;
+  const suggested=suggestedReworkTargets(node,nr,nodes).length>0;
   const target=reworkTarget(node,nodes);
-  const rework=turnsExhausted(nr)?'':(target?`<button class="button ghost" data-reject="${node.id}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}">${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'');
-  const buttons=turnsExhausted(nr)
+  const rework=turnsExhausted(nr)?'':(target?`<button class="button ghost" data-reject="${node.id}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}">${typeof lfT==='function'?lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream'):'退回上游「'+escapeHTML(target.name)+'」并重跑后续'}</button>`:'');
+  const openCRLabel=typeof lfT==='function'?lfT('打开代码评审台','Open Code Review'):'打开代码评审台';
+  const approveCRLabel=typeof lfT==='function'?lfT('直接完成评审','Approve & Continue'):'直接完成评审';
+  const buttons=suggested
+    ? `${suggestedReworkButtonHTML(runId,node.id,nr)}<button class="button ghost" data-retry-node="${escapeHTML(node.id)}">补充信息，重跑当前节点</button>`
+    : turnsExhausted(nr)
     ? `<button class="button primary" data-retry-node="${node.id}">重试本节点</button><button class="button ghost" data-decline-retry="${node.id}">不重试</button>`
-    : `<button class="button primary" data-approve="${node.id}">确认通过，继续下游</button><button class="button ghost" data-retry-node="${node.id}">补充信息，重跑当前节点</button>${rework}`;
-  const title=turnsExhausted(nr)?'对话轮次已用尽':(gate?.decision==='human'?'等待人工确认':'需要人工判断');
-  return `<div class="approval-callout human" data-human-context-root><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">步骤：<b>${nodeTitle}</b></span></div></div><div class="callout-content">${humanGateSectionsHTML(nr,typeof state!=='undefined'?state.activeRun:null,node)}</div>${field}<div class="ap-buttons">${buttons}</div></div>`;
+    : isCodeReviewWorkflowNode(node)
+    ? `<button type="button" class="button primary" data-open-code-review="${escapeHTML(runId||'')}" data-node="${escapeHTML(node.id)}">${openCRLabel}</button><button class="button ghost" data-approve="${node.id}">${approveCRLabel}</button>${rework}`
+    : `<button class="button primary" data-approve="${node.id}">确认通过，继续下游</button><button class="button ghost" data-retry-node="${escapeHTML(node.id)}">补充信息，重跑当前节点</button>${rework}`;
+  const title=suggested?'确认联调返工':turnsExhausted(nr)?'对话轮次已用尽':isCodeReviewWorkflowNode(node)?'交互式代码评审与修订':(gate?.decision==='human'?'等待人工确认':'需要人工判断');
+  return `<div class="approval-callout human" data-human-context-root><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">待确认</span><b class="callout-title">${title}</b><span class="callout-node-name">步骤：<b>${nodeTitle}</b></span></div></div><div class="callout-content">${humanGateSectionsHTML(nr,activeRun,node)}</div>${field}<div class="ap-buttons">${buttons}</div></div>`;
 }
 async function retryWaitingNode(runId,nodeId,fromEl){
   if(queuedRunActionBlocked(runId))return;
@@ -322,6 +360,8 @@ async function refreshRunSOP(runId){
 }
 function bindWaitingActions(root){
   if(!root)return;
+  bindSuggestedReworkActions(root);
+  root.querySelectorAll('[data-open-code-review]').forEach(b=>b.onclick=()=>{if(typeof openCodeReviewWorkbench==='function')openCodeReviewWorkbench(b.dataset.openCodeReview,b.dataset.node)});
   root.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>approveRun(b.dataset.approve,b.dataset.node,b));
   root.querySelectorAll('[data-reject]').forEach(b=>b.onclick=()=>rejectRun(b.dataset.reject,b.dataset.node,b));
   root.querySelectorAll('[data-retry-node]').forEach(b=>b.onclick=()=>retryWaitingNode(b.dataset.retryNode,b.dataset.node,b));
@@ -329,6 +369,9 @@ function bindWaitingActions(root){
   root.querySelectorAll('[data-decline-retry]').forEach(b=>b.onclick=()=>declineRetry(b.dataset.declineRetry,b.dataset.node));
   bindPausedResumeActions(root);
   root.querySelectorAll('[data-refresh-run-sop]').forEach(b=>b.onclick=()=>refreshRunSOP(b.dataset.refreshRunSop));
+}
+function bindSuggestedReworkActions(root){
+  root.querySelectorAll('[data-confirm-rework]').forEach(button=>button.onclick=()=>confirmSuggestedRework(button));
 }
 function approvalItems(){
   const waiting=scopedRuns((state.data.runs||[]).filter(r=>{
@@ -350,7 +393,7 @@ async function cancelRunFlow(runId){
   if(!await afConfirm({title:'取消流程确认',message:'确定取消该流程？取消后将不再出现在待我确认列表，对应需求可重新派发。',confirmText:'确认取消',isDanger:true}))return;
   try{await api(`/api/runs/${encodeURIComponent(runId)}/cancel`,{method:'POST'});toast('流程已取消','ok');renderApprovals(true)}catch(e){toast(e.message,'err')}
 }
-async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;try{await api(`/api/runs/${runId}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl)}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
+async function approveRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;try{const card=fromEl?.closest('[data-ap-attempt]');const expected=card?{status:'waiting_approval',attempt:Number(card.dataset.apAttempt),reworkCount:Number(card.dataset.apRework)}:undefined;await api(`/api/runs/${runId}/approve`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,context:readHumanContext(fromEl),expected}))});toast('已批准，流程继续','ok');await renderApprovals();if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
 async function rejectRun(runId,nodeId,fromEl){if(queuedRunActionBlocked(runId))return;const target=String(fromEl?.dataset?.target||'').trim(),targetName=String(fromEl?.dataset?.targetName||target).trim();if(!target)return toast('当前节点没有配置上游返工目标','err');const reason=await afPrompt({title:`退回上游「${targetName}」重做`,message:`将重置「${targetName}」及其全部下游节点。请输入返工原因：`,defaultValue:'验证未通过，请上游修复后重新提交'});if(reason===null||reason===undefined)return;try{await api(`/api/runs/${runId}/reject`,{method:'POST',body:JSON.stringify(withHumanContext({nodeId,targetId:target,reason,context:readHumanContext(fromEl)}))});toast(`已退回「${targetName}」，开始重跑后续流程`,'ok');renderApprovals(true);if(state.drawerOpen&&state.issueDetailData?.issue)openIssueDetail(state.issueDetailData.issue.id,'sop')}catch(e){toast(e.message,'err')}}
 function approvalStatusBadgeHTML(paused){
   const [tone,icon,label]=paused?['neutral','pause','已暂停']:['warn','pending-review','待确认'];
@@ -372,7 +415,7 @@ function approvalNodeDef(r){
 function approvalSelectable(r){
   if(!r||r.status!=='waiting'||r.pauseRequested)return false;
   const nodeId=waitingNodeId(r),nr=r.nodes?.[nodeId];
-  return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr);
+  return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!suggestedReworkTargets(approvalNodeDef(r),nr,r.workflowSnapshot?.nodes).length;
 }
 function approvalSelectedRuns(items){
   const selection=approvalSelection();
@@ -496,13 +539,12 @@ function approvalReviewArtifacts(run,nodeId){
     if(execution?.attempt>0&&artifact.attempt!==execution.attempt)continue;
     const key=JSON.stringify([artifact.nodeId,artifact.repositoryDir,artifact.path||artifact.name]);
     const saved=currentFiles.get(key);
-    if(!saved||artifact.attempt>=saved.attempt)currentFiles.set(key,artifact);
+    if(newerRunArtifact(artifact,saved))currentFiles.set(key,artifact);
   }
 
   return Array.from(currentFiles.values()).sort((a,b)=>order.get(a.nodeId)-order.get(b.nodeId));
 }
-function approvalReviewFilesHTML(run,nodeId){
-  const artifacts=approvalReviewArtifacts(run,nodeId);
+function approvalReviewFilesHTML(run,nodeId,artifacts=approvalReviewArtifacts(run,nodeId)){
   if(!artifacts.length){
     if(!run.artifactCount)return '';
     return `<section class="ap-review-files"><strong>审阅产物</strong><button type="button" class="button ghost small" data-open-logs="${escapeHTML(run.id)}">查看运行里的产物</button></section>`;
@@ -512,9 +554,70 @@ function approvalReviewFilesHTML(run,nodeId){
     const label=artifact.path||artifact.name;
     const url='/api/runs/'+encodeURIComponent(run.id)+'/artifacts/'+encodeURIComponent(artifact.id);
     const detail=[nodes.get(artifact.nodeId),artifact.repositoryDir].filter(Boolean).join(' · ');
-    return `<a class="ap-review-file" href="${url}" data-ap-artifact="${escapeHTML(artifact.id)}" data-ap-run="${escapeHTML(run.id)}" aria-haspopup="dialog"><span>${escapeHTML(label)}</span><small>${escapeHTML(detail)}</small></a>`;
+    return `<a class="ap-review-file" href="${url}" data-ap-artifact="${escapeHTML(artifact.id)}" data-ap-run="${escapeHTML(run.id)}" data-ap-review-node="${escapeHTML(nodeId)}" aria-haspopup="dialog"><span>${escapeHTML(label)}</span><small>${escapeHTML(detail)}</small></a>`;
   }).join('');
   return `<section class="ap-review-files" aria-label="审阅产物"><strong>审阅产物</strong><div class="ap-review-file-list">${links}</div></section>`;
+}
+
+async function openApprovalReview(run,nodeId,button){
+  if(button.disabled)return;
+  button.disabled=true;
+  const node=run.nodes[nodeId];
+  try{
+    const result=await api(`/api/runs/${encodeURIComponent(run.id)}/review-conversation`,{
+      method:'POST',body:JSON.stringify({nodeId,expected:{status:node.status,attempt:node.attempt||0,reworkCount:node.reworkCount||0}}),
+    });
+    if(!/^[a-zA-Z0-9_-]{1,64}$/.test(result?.sessionId||''))throw new Error('无法打开审核会话');
+    openApprovalReviewInChat(result.sessionId);
+  }catch(error){toast(error.message,'err')}
+  finally{button.disabled=false}
+}
+
+function approvalWaitStart(run,nodeId){
+  const node=run.nodes?.[nodeId];
+  const started=Date.parse(node?.startedAt);
+  const finished=Date.parse(node?.finishedAt);
+  if(!run.pauseRequested&&finished>0&&(!Number.isFinite(started)||finished>=started))return finished;
+  let latest=0;
+  for(const event of run.events||[]){
+    const matches=run.pauseRequested?event.type==='run.paused':event.nodeId===nodeId&&
+      ['gate.waiting','agent.turns.exhausted','agent.loop.exhausted'].includes(event.type);
+    if(!matches)continue;
+    const at=Date.parse(event.timestamp);
+    if(at>latest&&(!Number.isFinite(started)||at>=started))latest=at;
+  }
+  if(run.pauseRequested&&!latest&&node?.activity?.startsWith('已由用户暂停')&&finished>0&&
+    (!Number.isFinite(started)||finished>=started))return finished;
+  return latest;
+}
+function approvalWaitLabel(since,paused,now=Date.now()){
+  const tr=window.lfT||((zh)=>zh);
+  const minutes=Math.max(0,Math.floor((now-since)/60000));
+  const hours=Math.floor(minutes/60),days=Math.floor(hours/24);
+  const elapsed=days?tr(`${days} 天 ${hours%24} 小时`,`${days}d ${hours%24}h`):
+    hours?tr(`${hours} 小时 ${minutes%60} 分钟`,`${hours}h ${minutes%60}m`):
+    minutes?tr(`${minutes} 分钟`,`${minutes}m`):tr('不到 1 分钟','less than 1m');
+  return paused?tr(`已暂停 ${elapsed}`,`Paused for ${elapsed}`):tr(`已等待 ${elapsed}`,`Waiting for ${elapsed}`);
+}
+function approvalWaitHTML(run,nodeId){
+  const since=approvalWaitStart(run,nodeId);
+  if(!since)return '';
+  return `<time datetime="${new Date(since).toISOString()}" data-ap-wait="${run.pauseRequested?'paused':'approval'}">${approvalWaitLabel(since,run.pauseRequested)}</time>`;
+}
+let approvalWaitTimer;
+function updateApprovalWaitTimes(){
+  const clocks=document.querySelectorAll('#approvalList [data-ap-wait]');
+  if(activeViewName()!=='approvals'||!clocks.length){
+    clearInterval(approvalWaitTimer);
+    approvalWaitTimer=undefined;
+    return;
+  }
+  if(document.hidden)return;
+  const now=Date.now();
+  clocks.forEach(el=>{
+    const label=approvalWaitLabel(Date.parse(el.dateTime),el.dataset.apWait==='paused',now);
+    if(el.textContent!==label)el.textContent=label;
+  });
 }
 
 // The decision / paused panels are shared with the issue drawer and run detail, so
@@ -529,9 +632,18 @@ function approvalCardHTML(r){
   const keyHTML=issue&&!alignRun?`<code class="ap-key">${escapeHTML(key)}</code>`:`<span class="ap-key">${escapeHTML(key)}</span>`;
   const sep='<span class="ap-sep" aria-hidden="true">·</span>';
   const sideButton=issue?`<button class="button ghost small" data-open-issue="${escapeHTML(issue.id)}">打开需求</button>`:`<button class="button ghost small" data-open-logs="${escapeHTML(r.id)}">${alignRun?'查看对齐详情':'排查日志'}</button>`;
+  const artifacts=r.pauseRequested?[]:approvalReviewArtifacts(r,nodeId),nodeRun=r.nodes?.[nodeId];
+  const sharedWorkspace=r.executionContext?.workspaceRunId&&r.executionContext.workspaceRunId!==r.id;
+  const reviewButton=!r.pauseRequested&&isCodeReviewWorkflowNode(node)&&!(Date.parse(r.workspaceCleanedAt)>0)
+    ?`<button type="button" class="button ghost small" data-open-code-review="${escapeHTML(r.id)}" data-node="${escapeHTML(nodeId)}">代码评审台</button>`
+    :!r.pauseRequested&&r.executionContext?.projectId&&!sharedWorkspace&&!(Date.parse(r.workspaceCleanedAt)>0)&&
+    artifacts.some(a=>a.mediaType?.startsWith('text/')&&a.name!=='repository-patch'&&a.name!=='decision')
+    ?`<button type="button" class="button ghost small" data-ap-chat="${escapeHTML(r.id)}" data-node="${escapeHTML(nodeId)}">AI 交互</button>`:'';
   const more=`<div class="ap-more"><button type="button" class="ap-more-toggle" data-ap-more title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${huiIcon('more-horizontal')}</button><div class="ap-more-menu" role="menu" hidden><button type="button" class="ap-menu-item danger" role="menuitem" data-cancel-run="${escapeHTML(r.id)}">${huiIcon('close')}<span>取消流程</span></button></div></div>`;
-  const decision=r.pauseRequested?pausedRunPanelHTML(r):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],approvalReviewFilesHTML(r,nodeId));
-  return `<div data-ap-context="${escapeHTML(approvalKey(r.id,nodeId))}" class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b>${escapeHTML(title)}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${r.pauseRequested?'暂停于':'卡在'}「${escapeHTML(node?.name||nodeId||'确认')}」${sep}已等待 ${relativeTime(r.createdAt)}</div></div><div class="ap-side">${sideButton}${!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
+  const crSummary=r.__crSummary?`<div class="at-cr-summary"><span class="hui-badge" data-size="sm" data-tone="${r.__crSummary.openThreads?'warn':'success'}"><span class="hui-badge-label">未决线程 ×${r.__crSummary.openThreads}</span></span><span class="hui-badge" data-size="sm" data-tone="info"><span class="hui-badge-label">待确认修复 ×${r.__crSummary.fixedThreads}</span></span>${r.__crSummary.crossPasses?`<span class="hui-badge" data-size="sm" data-tone="accent"><span class="hui-badge-label">交叉审查 ×${r.__crSummary.crossPasses}</span></span>`:''}</div>`:'';
+  const decision=r.pauseRequested?pausedRunPanelHTML(r):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],approvalReviewFilesHTML(r,nodeId,artifacts));
+  const wait=approvalWaitHTML(r,nodeId);
+  return `<div data-ap-context="${escapeHTML(approvalKey(r.id,nodeId))}"${nodeRun?` data-ap-attempt="${Number(nodeRun.attempt)||0}" data-ap-rework="${Number(nodeRun.reworkCount)||0}"`:''} class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b>${escapeHTML(title)}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${r.pauseRequested?'暂停于':'卡在'}「${escapeHTML(node?.name||nodeId||'确认')}」${wait?sep+wait:''}</div>${crSummary}</div><div class="ap-side">${sideButton}${reviewButton}${!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
 }
 function closeApprovalMoreMenus(except){
   document.querySelectorAll('#approvalsView .ap-more.is-open').forEach(more=>{
@@ -563,50 +675,241 @@ function bindApprovalMoreMenus(host){
   });
   document.addEventListener('scroll',e=>{if(!(e.target instanceof Element&&e.target.closest('.ap-more-menu')))closeApprovalMoreMenus()},true);
 }
+function attentionFailedRuns(){
+  const failed=scopedRuns((state.data.runs||[]).filter(r=>r.status==='failed'&&r.kind!=='workspace'&&r.workflowSnapshot?.collaborationMode!=='group'));
+  const uid=state.currentUser&&!state.currentUser.isGuest?Number(state.currentUser.id):0;
+  const mine=!uid?failed:failed.filter(r=>{const rid=Number(r.executionContext?.responsibleUserId||0);return rid===0||rid===uid});
+  return [...mine].sort((a,b)=>(Date.parse(b.updatedAt||b.createdAt||0)||0)-(Date.parse(a.updatedAt||a.createdAt||0)||0)).slice(0,8);
+}
+function attentionCommandPreview(input){
+  if(!input)return '';
+  const cmd=input.command??input.cmd??input.commands;
+  if(typeof cmd==='string')return cmd;
+  if(Array.isArray(cmd))return cmd.map(String).join(' ');
+  try{return JSON.stringify(input,null,2)}catch{return String(input)}
+}
+function attentionCLILabel(executor){
+  const map={codex:'Codex',cursor:'Cursor',agy:'Antigravity','claude-code':'Claude Code',claude:'Claude Code',codebuddy:'CodeBuddy'};
+  return map[executor]||executor||'Agent';
+}
+async function collectAttentionSessionData(){
+  let sessions=[];
+  try{
+    const res=await api('/api/assistant/sessions',{silent:true});
+    if(Array.isArray(res))sessions=res;
+  }catch{}
+  const runningChats=sessions.filter(s=>s.generationStatus==='running');
+  const failedChats=sessions.filter(s=>s.generationStatus==='failed').slice(0,8);
+  const unreadChats=sessions.filter(s=>s.unread&&s.generationStatus!=='running'&&s.generationStatus!=='failed').slice(0,10);
+  const chatApprovals=[];
+  await Promise.all(runningChats.slice(0,6).map(async s=>{
+    try{
+      const pending=await api(`/api/assistant/sessions/${encodeURIComponent(s.id)}/native-approvals`,{silent:true});
+      if(Array.isArray(pending)){
+        const uid=Number(state.currentUser?.id||0);
+        pending.filter(item=>!uid||!item.actorId||Number(item.actorId)===uid).forEach(approval=>chatApprovals.push({session:s,approval}));
+      }
+    }catch{}
+  }));
+  return {sessions,runningChats,failedChats,unreadChats,chatApprovals};
+}
+async function preloadAttentionExtras(){
+  try{
+    const {failedChats,unreadChats,chatApprovals}=await collectAttentionSessionData();
+    const failedRuns=attentionFailedRuns();
+    state.attentionExtraCount=chatApprovals.length+failedRuns.length+failedChats.length+unreadChats.length;
+    updateApprovalBadge();
+  }catch{}
+}
+function chatApprovalCardHTML({session,approval}){
+  const title=`${session.title||'未命名对话'} · 外部写入授权`;
+  const cmd=attentionCommandPreview(approval.input);
+  const sep='<span class="ap-sep" aria-hidden="true">·</span>';
+  return `<div class="ap-card at-chat-approval-card" data-at-chat-session="${escapeHTML(session.id)}" data-at-approval-id="${escapeHTML(approval.id)}"><div class="ap-card-head"><div class="ap-main"><div class="ap-head"><b>${escapeHTML(title)}</b><span class="hui-badge" data-tone="warn">${huiIcon('warning')}<span class="hui-badge-label">对话命令待授权</span></span></div><div class="ap-meta"><span>对话工作台</span>${sep}<span>${escapeHTML(attentionCLILabel(session.executor))}</span>${approval.summary?sep+escapeHTML(approval.summary):''}</div></div><div class="ap-side"><button type="button" class="button ghost small" data-at-open-chat="${escapeHTML(session.id)}">打开对话</button></div></div><div class="ap-body"><div class="human-decision"><div class="human-gate-brief"><div class="callout-section"><strong class="callout-label">待授权外部命令</strong><pre class="at-cmd-pre">${escapeHTML(cmd||'外部系统写入操作')}</pre></div></div><div class="ap-buttons"><button type="button" class="button danger-outline small" data-at-decide-native="deny" data-session="${escapeHTML(session.id)}" data-approval="${escapeHTML(approval.id)}">拒绝</button><button type="button" class="button primary small" data-at-decide-native="allow" data-session="${escapeHTML(session.id)}" data-approval="${escapeHTML(approval.id)}">批准本次操作</button></div></div></div></div>`;
+}
+function failedRunAttentionCardHTML(r){
+  const nodeId=failedNodeId(r),node=failedNodeDef(r),nr=nodeId?r.nodes?.[nodeId]:null;
+  const task=(state.data.tasks||[]).find(t=>t.runId===r.id),issue=task&&(state.data.issues||[]).find(i=>i.id===task.issueId);
+  const title=issue?.title||r.workflowSnapshot?.name||r.workflowId||r.id;
+  const sep='<span class="ap-sep" aria-hidden="true">·</span>';
+  const reason=nr?.error||nr?.gateResult?.reason||'步骤执行异常中断，请查看日志或直接重试失败节点。';
+  return `<div class="ap-card at-exception-card"><div class="ap-card-head"><div class="ap-main"><div class="ap-head"><b>${escapeHTML(title)}</b><span class="hui-badge" data-tone="error">${huiIcon('warning')}<span class="hui-badge-label">SOP 失败</span></span></div><div class="ap-meta"><span>运行记录</span>${sep}<span>失败于「${escapeHTML(node?.name||nodeId||'执行步骤')}」</span></div></div><div class="ap-side"><button type="button" class="button ghost small" data-open-logs="${escapeHTML(r.id)}">排查日志</button></div></div><div class="ap-body"><div class="human-decision" data-human-context-root><div class="human-gate-brief"><div class="callout-section"><strong class="callout-label">异常摘要</strong><p class="callout-text">${escapeHTML(String(reason).slice(0,360))}</p></div></div><div class="ap-buttons"><button type="button" class="button primary small" data-at-retry-failed="${escapeHTML(r.id)}" data-node="${escapeHTML(nodeId||'')}">重试失败节点</button></div></div></div></div>`;
+}
+function failedChatAttentionCardHTML(s){
+  const sep='<span class="ap-sep" aria-hidden="true">·</span>';
+  return `<div class="ap-card at-exception-card"><div class="ap-card-head"><div class="ap-main"><div class="ap-head"><b>${escapeHTML(s.title||'未命名对话')}</b><span class="hui-badge" data-tone="error">${huiIcon('warning')}<span class="hui-badge-label">对话生成异常</span></span></div><div class="ap-meta"><span>对话工作台</span>${sep}<span>${escapeHTML(attentionCLILabel(s.executor))}</span></div></div><div class="ap-side"><button type="button" class="button ghost small" data-at-mark-read="${escapeHTML(s.id)}">标为已知</button></div></div><div class="ap-body"><div class="ap-buttons"><button type="button" class="button primary small" data-at-open-chat="${escapeHTML(s.id)}">打开对话恢复</button></div></div></div>`;
+}
+function unreadChatReceiptCardHTML(s){
+  const sep='<span class="ap-sep" aria-hidden="true">·</span>';
+  return `<div class="ap-card at-receipt-card"><div class="ap-card-head"><div class="ap-main"><div class="ap-head"><b>${escapeHTML(s.title||'未命名对话')}</b><span class="hui-badge" data-tone="info"><span class="hui-lamp"></span><span class="hui-badge-label">后台已完成</span></span></div><div class="ap-meta"><span>对话工作台</span>${sep}<span>${escapeHTML(attentionCLILabel(s.executor))} 已生成新回复，尚未查看</span></div></div><div class="ap-side"><button type="button" class="button ghost small" data-at-mark-read="${escapeHTML(s.id)}">标为已读</button></div></div><div class="ap-body"><div class="ap-buttons"><button type="button" class="button primary small" data-at-open-chat="${escapeHTML(s.id)}">打开查看结果</button></div></div></div>`;
+}
+function renderAttentionAmbientBar(runningChats,runningRuns){
+  const bar=$('#attentionAmbientBar');
+  if(!bar)return;
+  if(!runningChats.length&&!runningRuns.length){bar.hidden=true;bar.innerHTML='';return}
+  const pills=[
+    ...runningChats.slice(0,4).map(s=>`<button type="button" class="at-ambient-pill" data-at-open-chat="${escapeHTML(s.id)}">对话：${escapeHTML((s.title||'进行中会话').slice(0,22))}</button>`),
+    ...runningRuns.slice(0,4).map(r=>`<button type="button" class="at-ambient-pill" data-open-logs="${escapeHTML(r.id)}">SOP：${escapeHTML((r.workflowSnapshot?.name||r.workflowId||r.id).slice(0,22))}</button>`),
+  ].join('');
+  bar.hidden=false;
+  bar.innerHTML=`<div class="at-ambient-summary"><span class="hui-lamp"></span><b>正在后台运行</b><span>对话 ×${runningChats.length} · SOP ×${runningRuns.length}</span></div><div class="at-ambient-pills">${pills}</div>`;
+  bar.querySelectorAll('[data-at-open-chat]').forEach(b=>b.onclick=()=>openApprovalReviewInChat(b.dataset.atOpenChat));
+  bar.querySelectorAll('[data-open-logs]').forEach(b=>b.onclick=()=>openRunFromId(b.dataset.openLogs,{forceRuns:true}));
+}
+
 async function renderApprovals(background=false){
   if(!background){try{const [runs,tasks,issues]=await Promise.all([api('/api/runs'),api('/api/tasks'),api('/api/issues')]);state.data.runs=runs;state.data.tasks=tasks;state.data.issues=issues}catch(e){toast(e.message,'err')}}
-  const items=(await Promise.all(approvalItems().map(async summary=>{
-    const cached=cachedRun(summary.id);
-    if(cached?.workflowSnapshot?.nodes?.length&&cached.updatedAt===summary.updatedAt){
-      return {...cached,...summary,artifacts:cached.artifacts,workflowSnapshot:cached.workflowSnapshot};
-    }
-    try{
-      const full=await api(`/api/runs/${encodeURIComponent(summary.id)}`,{silent:true});
-      if(full?.id){
-        const index=(state.data.runs||[]).findIndex(r=>r.id===full.id);
-        if(index>=0)state.data.runs[index]=full;
-        return full;
+  const [rawItems,sessionData]=await Promise.all([
+    Promise.all(approvalItems().map(async summary=>{
+      const cached=cachedRun(summary.id);
+      let fullRun=summary;
+      if(cached?.workflowSnapshot?.nodes?.length&&cached.updatedAt===summary.updatedAt){
+        fullRun={...cached,...summary,nodes:cached.nodes,artifacts:cached.artifacts,workflowSnapshot:cached.workflowSnapshot};
+      }else{
+        try{
+          const full=await api(`/api/runs/${encodeURIComponent(summary.id)}`,{silent:true});
+          if(full?.id){
+            const index=(state.data.runs||[]).findIndex(r=>r.id===full.id);
+            if(index>=0)state.data.runs[index]=full;
+            fullRun=full;
+          }
+        }catch(e){}
       }
-    }catch(e){}
-    return summary;
-  }))).filter(r=>r.status==='waiting');
-  $('#approvalLiveState').classList.toggle('active',items.length>0);
+      const nId=waitingNodeId(fullRun),nodeDef=fullRun.workflowSnapshot?.nodes?.find(n=>n.id===nId);
+      if(nId&&isCodeReviewWorkflowNode(nodeDef)){
+        try{
+          const cr=await api(`/api/runs/${encodeURIComponent(fullRun.id)}/nodes/${encodeURIComponent(nId)}/code-review`,{silent:true});
+          if(cr?.threads){
+            const openThreads=cr.threads.filter(t=>t.status==='open').length;
+            const fixedThreads=cr.threads.filter(t=>t.status==='fixed').length;
+            const crossPasses=Array.isArray(cr.passes)?cr.passes.length:0;
+            fullRun={...fullRun,__crSummary:{openThreads,fixedThreads,crossPasses}};
+          }
+        }catch{}
+      }
+      return fullRun;
+    })),
+    collectAttentionSessionData(),
+  ]);
+  const items=rawItems.filter(r=>r.status==='waiting');
+  const {runningChats,failedChats,unreadChats,chatApprovals}=sessionData;
+  const failedRuns=attentionFailedRuns();
+  const runningRuns=scopedRuns((state.data.runs||[]).filter(r=>r.status==='running'&&r.kind!=='workspace'));
+  const decisionCount=items.length+chatApprovals.length;
+  const exceptionCount=failedRuns.length+failedChats.length;
+  const receiptCount=unreadChats.length;
+  const totalAttention=decisionCount+exceptionCount+receiptCount;
+
+  state.attentionExtraCount=chatApprovals.length+exceptionCount+receiptCount;
+  $('#approvalLiveState').classList.toggle('active',totalAttention>0||runningChats.length>0||runningRuns.length>0);
   const updated=$('#approvalLiveState [data-updated]');if(updated)updated.textContent=`更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`;
   updateApprovalBadge();
-  $('#approvalStats').innerHTML=`<span class="issue-stat"><b>${items.length}</b> 条待确认</span>`;
+  renderAttentionAmbientBar(runningChats,runningRuns);
+
+  const filterBar=$('#attentionFilterBar');
+  const activeFilter=state.attentionFilter||'all';
+  if(filterBar){
+    if(totalAttention>0||activeFilter!=='all'){
+      const tabs=[
+        ['all',`全部待处理 (${totalAttention})`],
+        ['decisions',`待拍板 (${decisionCount})`],
+        ['exceptions',`异常需介入 (${exceptionCount})`],
+        ['receipts',`完成回执 (${receiptCount})`],
+      ];
+      filterBar.hidden=false;
+      filterBar.innerHTML=tabs.map(([id,label])=>`<button type="button" role="tab" class="at-filter-tab${activeFilter===id?' active':''}" aria-selected="${activeFilter===id}" data-at-filter="${id}">${escapeHTML(label)}</button>`).join('');
+      filterBar.querySelectorAll('[data-at-filter]').forEach(btn=>btn.onclick=()=>{state.attentionFilter=btn.dataset.atFilter;renderApprovals(true)});
+    }else{
+      filterBar.hidden=true;
+      filterBar.innerHTML='';
+    }
+  }
+
+  const statParts=[`<span class="issue-stat"><b>${items.length}</b> 条待确认</span>`];
+  if(chatApprovals.length)statParts.push(`<span class="issue-stat">· <b>${chatApprovals.length}</b> 条对话命令待授权</span>`);
+  if(exceptionCount)statParts.push(`<span class="issue-stat">· <b>${exceptionCount}</b> 条异常需介入</span>`);
+  if(receiptCount)statParts.push(`<span class="issue-stat">· <b>${receiptCount}</b> 条后台完成回执</span>`);
+  $('#approvalStats').innerHTML=statParts.join('');
+
   state.approvalItems=items;pruneApprovalSelection(items);
   const batch=$('#approvalBatch');
-  if(batch){batch.innerHTML=approvalBatchBarHTML(items);batch.hidden=!batch.innerHTML;bindApprovalBatch()}
+  if(batch){
+    const showBatch=activeFilter==='all'||activeFilter==='decisions';
+    batch.innerHTML=showBatch?approvalBatchBarHTML(items):'';
+    batch.hidden=!batch.innerHTML;
+    if(showBatch)bindApprovalBatch();
+  }
   const host=$('#approvalList');
   const drafts=new Map(Array.from(host.querySelectorAll('[data-ap-context]')).map(card=>[
     card.dataset.apContext,card.querySelector('[data-human-context]')?.value,
   ]));
-  host.innerHTML=items.map(approvalCardHTML).join('')||`<div class="approval-empty"><div class="empty-box"><span class="ap-empty-icon">${huiIcon('check')}</span><b>没有需要你拍板的需求</b><p>流程停在人工确认节点时会出现在这里。</p></div></div>`;
+
+  const renderedCards=[];
+  if(activeFilter==='all'||activeFilter==='decisions'){
+    chatApprovals.forEach(entry=>renderedCards.push(chatApprovalCardHTML(entry)));
+    items.forEach(r=>renderedCards.push(approvalCardHTML(r)));
+  }
+  if(activeFilter==='all'||activeFilter==='exceptions'){
+    failedRuns.forEach(r=>renderedCards.push(failedRunAttentionCardHTML(r)));
+    failedChats.forEach(s=>renderedCards.push(failedChatAttentionCardHTML(s)));
+  }
+  if(activeFilter==='all'||activeFilter==='receipts'){
+    unreadChats.forEach(s=>renderedCards.push(unreadChatReceiptCardHTML(s)));
+  }
+
+  host.innerHTML=renderedCards.join('')||`<div class="approval-empty"><div class="empty-box"><span class="ap-empty-icon">${huiIcon('check')}</span><b>没有需要你拍板的需求</b><p>对话外部授权、PR 评审、SOP 门禁与异常回执出现时会汇总在这里。</p></div></div>`;
+  if(!approvalWaitTimer&&activeViewName()==='approvals'&&host.querySelector('[data-ap-wait]')){
+    approvalWaitTimer=setInterval(updateApprovalWaitTimes,15000);
+  }
   host.querySelectorAll('[data-ap-context]').forEach(card=>{
     const draft=drafts.get(card.dataset.apContext);
     const input=card.querySelector('[data-human-context]');
     if(input&&draft!==undefined)input.value=draft;
   });
   const byRun=new Map(items.map(run=>[run.id,run]));
+  host.querySelectorAll('[data-ap-chat]').forEach(button=>button.onclick=()=>openApprovalReview(byRun.get(button.dataset.apChat),button.dataset.node,button));
   host.querySelectorAll('[data-ap-artifact]').forEach(link=>link.onclick=event=>{
     if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
     event.preventDefault();
-    previewArtifact(byRun.get(link.dataset.apRun),link.dataset.apArtifact,link);
+    previewArtifact(byRun.get(link.dataset.apRun),link.dataset.apArtifact,link,link.dataset.apReviewNode);
   });
   host.querySelectorAll('[data-open-issue]').forEach(b=>b.onclick=()=>openIssueDetail(b.dataset.openIssue,'sop'));
   host.querySelectorAll('[data-open-logs]').forEach(b=>b.onclick=()=>openRunFromId(b.dataset.openLogs,{forceRuns:true}));
   host.querySelectorAll('[data-cancel-run]').forEach(b=>b.onclick=()=>{closeApprovalMoreMenus();cancelRunFlow(b.dataset.cancelRun)});
+  host.querySelectorAll('[data-at-open-chat]').forEach(b=>b.onclick=()=>openApprovalReviewInChat(b.dataset.atOpenChat));
+  host.querySelectorAll('[data-at-mark-read]').forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{
+      await api(`/api/assistant/sessions/${encodeURIComponent(b.dataset.atMarkRead)}/read`,{method:'POST',body:'{}'});
+      await renderApprovals(true);
+    }catch(e){toast(e.message,'err');b.disabled=false}
+  });
+  host.querySelectorAll('[data-at-decide-native]').forEach(b=>b.onclick=async()=>{
+    const {atDecideNative:decision,session,approval}=b.dataset;
+    b.disabled=true;
+    try{
+      await api(`/api/assistant/sessions/${encodeURIComponent(session)}/native-approvals/${encodeURIComponent(approval)}`,{method:'POST',body:JSON.stringify({decision})});
+      toast(decision==='allow'?'已批准该对话外部命令':'已拒绝该对话外部命令','ok');
+      await renderApprovals(true);
+    }catch(e){toast(e.message,'err');b.disabled=false}
+  });
+  host.querySelectorAll('[data-at-retry-failed]').forEach(b=>b.onclick=async()=>{
+    const runId=b.dataset.atRetryFailed,nodeId=b.dataset.node;
+    b.disabled=true;
+    try{
+      await requestRunActivation(runId,'retry',nodeId?{nodeId,reason:'从注意力中心重试失败节点'}:{reason:'从注意力中心重试失败节点'});
+      await syncRunControlState(runId);
+      toast('已触发重试失败节点','ok');
+      await renderApprovals(false);
+    }catch(e){toast(e.message,'err');b.disabled=false}
+  });
   bindApprovalMoreMenus(host);
   host.querySelectorAll('[data-ap-select]').forEach(box=>{box.onchange=()=>{const key=approvalKey(box.dataset.apSelect,box.dataset.apNode);if(box.checked)approvalSelection().add(key);else approvalSelection().delete(key);refreshApprovalBatchUI()}});
   bindWaitingActions(host);
+  if(state.approvalReturn&&activeViewName()==='approvals'){
+    const card=Array.from(host.querySelectorAll('[data-ap-context]')).find(el=>el.dataset.apContext===state.approvalReturn);
+    state.approvalReturn='';
+    card?.scrollIntoView?.({block:'center'});
+    card?.querySelector('[data-ap-chat]')?.focus({preventScroll:true});
+  }
 }

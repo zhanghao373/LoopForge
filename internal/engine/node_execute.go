@@ -147,8 +147,10 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 					})
 					continue
 				}
-				e.updateRun(runID, func(current *domain.Run) { current.Status = "waiting" })
-				return
+				if e.parkWaitingGraph(r) {
+					return
+				}
+				continue
 			}
 			if hasFailed(wf, r) {
 				e.finishAt(runID, generation, "failed", pipelineFailedMessage)
@@ -186,6 +188,18 @@ func (e *Engine) execute(ctx context.Context, runID string) {
 	}
 }
 
+func (e *Engine) parkWaitingGraph(r domain.Run) bool {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	// A retry may have made a waiting node runnable since the graph was read.
+	r.Status = "waiting"
+	if err := e.repo.PutRunAtRevision(r, r.Revision); err != nil {
+		return false
+	}
+	e.publish(r.ID)
+	return true
+}
+
 func resolveNodeExecutor(st *repo.Store, node domain.WorkflowNode, agent domain.AgentDefinition) (domain.ExecutorDefinition, error) {
 	executorID := agent.ExecutorID
 	if executorID == "" {
@@ -196,7 +210,7 @@ func resolveNodeExecutor(st *repo.Store, node domain.WorkflowNode, agent domain.
 	}
 	if override := strings.TrimSpace(node.ExecutorOverrideID); override != "" {
 		if runtime.PersonalExecutorsOnly() && !runtime.IsPersonalExecutor(override) {
-			return domain.ExecutorDefinition{}, fmt.Errorf("node %q: choose Codex, Cursor, or Claude Code", node.ID)
+			return domain.ExecutorDefinition{}, fmt.Errorf("node %q: choose Codex, Cursor, Antigravity, or Claude Code", node.ID)
 		}
 		ex, found := repo.SOPExecutor(override)
 		if !found {
@@ -227,7 +241,7 @@ func resolveNodeExecutor(st *repo.Store, node domain.WorkflowNode, agent domain.
 		return domain.ExecutorDefinition{}, fmt.Errorf("executor %q not found (agent %s)", executorID, agent.ID)
 	}
 	if runtime.PersonalExecutorsOnly() && !runtime.IsPersonalExecutor(ex.Kind) {
-		return domain.ExecutorDefinition{}, fmt.Errorf("node %q: choose Codex, Cursor, or Claude Code", node.ID)
+		return domain.ExecutorDefinition{}, fmt.Errorf("node %q: choose Codex, Cursor, Antigravity, or Claude Code", node.ID)
 	}
 	if strings.TrimSpace(agent.Model) != "" {
 		ex.Model = agent.Model
@@ -241,7 +255,7 @@ func resolveNodeExecutor(st *repo.Store, node domain.WorkflowNode, agent domain.
 func workflowSandboxRequirements(st *repo.Store, wf domain.WorkflowDefinition) (runtime.SandboxRequirements, error) {
 	var requirements []runtime.SandboxRequirements
 	for _, node := range wf.Nodes {
-		if node.Type == "script" || node.Type == "command" || node.Type == "approval" || node.Type == "sop" {
+		if node.Type == "script" || node.Type == "command" || node.Type == "approval" || node.Type == "sop" || node.Type == domain.LocalBranchDeliveryNode {
 			continue
 		}
 		agent, ok := workflowAgent(st, wf, node.AgentID)
@@ -366,6 +380,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		executionAttempt = nr.Attempt
 		nr.StartedAt = time.Now().UTC()
 		nr.GateResult = nil
+		nr.ApprovalReview = nil
 		e.event(r, node.ID, "node.started", node.Name+" 开始执行")
 	})
 	if !started {
@@ -425,6 +440,12 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		return
 	}
 	current, _ := e.repo.RunState(runID)
+	if node.Type == domain.LocalBranchDeliveryNode {
+		if err := e.executeLocalBranchDelivery(ctx, current, node, executionAttempt, executionGeneration); err != nil {
+			failNode(err, false)
+		}
+		return
+	}
 	current, err := e.bindPoolRunner(ctx, current, node.ID)
 	if err != nil {
 		failNode(err, false)
@@ -613,6 +634,8 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	loopFeedback := ""
 	invocationSeq := 0
 	requiresSubmit := false
+	var codeReviewBaseTrees, codeReviewInitialTrees map[string]string
+	var codeReviewExecutor domain.ExecutorDefinition
 	var remoteGate *domain.GateResult
 	remoteExecutor := false
 	var runOnce func(string) (string, error)
@@ -686,7 +709,15 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			err = errResolve
 			break
 		}
-		effectiveNode.ArtifactOutputs = mergeArtifactContracts(agent.ArtifactOutputs, node.ArtifactOutputs)
+		effectiveNode.ArtifactOutputs = localSOPDocumentContracts(current, node,
+			mergeArtifactContracts(agent.ArtifactOutputs, node.ArtifactOutputs), executionAttempt)
+		if node.IsCodeReview() {
+			// Initial review runs strictly read-only; code-review.md is synthesized
+			// and archived when the human approves and exits the interactive loop.
+			effectiveNode.ArtifactOutputs = nil
+			codeReviewExecutor = ex
+			codeReviewBaseTrees, codeReviewInitialTrees = e.initCodeReviewAutoPhase(ctx, current, node, executionAttempt)
+		}
 		if node.Verification == nil {
 			for _, gate := range agent.Verification {
 				gates = append(gates, verificationRun{gate: gate, onFailure: resolveGateOnFailure(gate.OnFailure, defaultFailure)})
@@ -778,7 +809,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 				prompt += "\n\n## 当前节点的人工指导\n\n" + guidance
 			}
 			if requiresSubmit {
-				prompt = appendSubmitGateInstruction(prompt, node.RejectTo, feedback == gateMissingRetryMarker)
+				prompt = appendSubmitGateInstruction(prompt, node, feedback == gateMissingRetryMarker)
 			}
 			assets := e.resolveAssets(agent, current.ExecutionContext.ProjectID, wf.ID, current.ExecutionContext.ResponsibleUserID)
 			warnMCPSkipped := func(message string) {
@@ -787,7 +818,13 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if warning := knowledgeSkippedWarning(agent, assets); warning != "" {
 				warnMCPSkipped(warning)
 			}
-			options := runtime.InvocationOptions{RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
+			options := runtime.InvocationOptions{
+				RunID:             runID,
+				NodeID:            node.ID,
+				ResumeSessionID:   resumeSessionID,
+				ReadOnlyWorkspace: node.IsCodeReview(),
+				Repositories:      current.RepositoryContexts(),
+			}
 			if requiresSubmit {
 				options.GateResultPath = gateResultPath(nodeControlKey(current, node.ID), attempt)
 			}
@@ -911,7 +948,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 					}
 				})
 				e.observe(runID, node.ID, domain.TelemetryEvent{Category: "verification", Name: "gate.submit.received", Phase: "finish", Message: "收到 Agent 节点终态：" + submitted.Decision, Attributes: map[string]any{"decision": submitted.Decision, "reason": submitted.Reason}})
-				err, failedAction, gateRejected = applyGateResult(submitted, node.RejectTo)
+				err, failedAction, gateRejected = applyGateResult(submitted, node)
 				if err != nil {
 					// A terminal decision short-circuits artifact validation and
 					// command gates below. Surface that explicitly so operators
@@ -1075,6 +1112,14 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		return
 	}
 	if !shouldCommitNodeOutcome(current, current.Nodes[node.ID], executionGeneration, executionAttempt, true) {
+		return
+	}
+	if node.IsCodeReview() {
+		var latestGate *domain.GateResult
+		if nr := current.Nodes[node.ID]; nr != nil {
+			latestGate = nr.GateResult
+		}
+		e.parkCodeReviewInitialOutcome(ctx, runID, node, executionAttempt, executionGeneration, codeReviewExecutor, latestGate, output, codeReviewBaseTrees, codeReviewInitialTrees)
 		return
 	}
 	e.updateRun(runID, func(r *domain.Run) {

@@ -4,6 +4,7 @@ const vscode = require('vscode');
 
 const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 };
 const BASE_SCHEME = 'agentflow-base';
+const EMPTY_DIFF_SIDE = 'empty=1';
 
 function origin() {
   try { return self.location.origin; } catch (e) { return ''; }
@@ -90,7 +91,7 @@ function sourceControlRootPath(name) {
   return key === 'workspace' ? '/' : '/' + key;
 }
 
-function repositoriesFromChanges(changes, tree, names) {
+function repositoriesFromChanges(changes, names) {
   const byRepo = new Map();
   const ensure = (path) => {
     const key = workspaceRepoName(path);
@@ -116,8 +117,9 @@ function workspaceGone(err) {
 }
 
 class AgentFlowFS {
-  constructor(runId) {
+  constructor(runId, review = false) {
     this.runId = runId;
+    this.review = review;
     this._tree = null;
     this._versions = new Map();
     this._changes = [];
@@ -143,7 +145,6 @@ class AgentFlowFS {
       }
       const tree = await this._api(`/api/runs/${encodeURIComponent(this.runId)}/workspace/tree`);
       this._tree = Array.isArray(tree.entries) ? tree.entries : [];
-      this._changes = Array.isArray(info.changes) ? info.changes : [];
       return this._tree;
     })();
     try {
@@ -211,6 +212,25 @@ class AgentFlowFS {
     return new TextEncoder().encode(file.content || '');
   }
 
+  async refreshReviewFiles() {
+    const documents = vscode.workspace.textDocuments.filter(doc =>
+      !doc.isDirty && doc.uri.scheme === 'agentflow' && doc.uri.authority === this.runId &&
+      uriPath(doc.uri).startsWith('review-artifacts/') && this._versions.has(uriPath(doc.uri)));
+    const results = await Promise.allSettled(documents.map(async doc => {
+      const path = uriPath(doc.uri);
+      const version = this._versions.get(path);
+      const file = await this._api(`/api/runs/${encodeURIComponent(this.runId)}/workspace/file?path=${encodeURIComponent(path)}`);
+      if (file.sha256 && file.sha256 !== version && this._versions.get(path) === version && !doc.isDirty) {
+        return { type: FileChangeType.Changed, uri: doc.uri };
+      }
+    }));
+    const events = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+    if (events.length) {
+      this.invalidate();
+      this._emitter.fire(events);
+    }
+  }
+
   async writeFile(uri,content,options) {
     if(uriQuery(uri).get('ref'))throw vscode.FileSystemError.NoPermissions();
     const path=uriPath(uri),expected=this._versions.get(path);
@@ -253,14 +273,14 @@ class AgentFlowBaseFS {
   async stat(uri) {
     const path = uriPath(uri);
     if (!path) return Dir('', Date.now());
-    const content = await this._load(path);
+    const content = uri.query === EMPTY_DIFF_SIDE ? '' : await this._load(path);
     return File(path.split('/').pop(), new TextEncoder().encode(content).length, Date.now());
   }
 
   async readFile(uri) {
     const path = uriPath(uri);
     if (!path) throw vscode.FileSystemError.FileIsADirectory(uri);
-    return new TextEncoder().encode(await this._load(path));
+    return new TextEncoder().encode(uri.query === EMPTY_DIFF_SIDE ? '' : await this._load(path));
   }
 
   async readDirectory() { return []; }
@@ -305,12 +325,12 @@ function changeResourceState(runId, change) {
     command: {
       command: 'agentflow.openChange',
       title: 'Open',
-      arguments: [String(change.path || ''), code]
+      arguments: [String(change.path || ''), code, changeRepositoryName(change)]
     }
   };
 }
 
-async function openChange(path, code) {
+async function openChange(path, code, repository) {
   const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
   const runId = folder && folder.uri.authority ? decodeURIComponent(folder.uri.authority) : '';
   if (!runId || !path) return;
@@ -321,8 +341,12 @@ async function openChange(path, code) {
       return;
     }
     const original = workspaceUri(runId, path, BASE_SCHEME);
-    const title = `${String(path).split('/').pop()} (Working Tree)`;
-    await vscode.commands.executeCommand('vscode.diff', original, uri, title, { preview: true });
+    const localSnapshot = uriQuery(folder.uri).get('localSnapshot') === '1';
+    const filename = String(path).split('/').pop();
+    const source = repository && repository !== 'workspace' ? repository.split('/').pop() + ' / ' : '';
+    const title = localSnapshot ? `${source}${filename}（运行起点 ↔ 当前）` : `${filename} (Working Tree)`;
+    const modified = code === 'D' ? original.with({ query: EMPTY_DIFF_SIDE }) : uri;
+    await vscode.commands.executeCommand('vscode.diff', original, modified, title, { preview: true });
   } catch (err) {
     console.error('[agentflow] failed to open change', path, err);
     await vscode.commands.executeCommand('vscode.open', uri, { preview: true });
@@ -454,25 +478,33 @@ function hideInput(scm) {
   if ('visible' in scm.inputBox) scm.inputBox.visible = false;
 }
 
-function createRepoSourceControl(context, runId, name) {
+function createRepoSourceControl(context, runId, name, localSnapshot, scopedSnapshot, controls) {
   const key = workspaceRepoName(name);
-  const id = 'agentflow-' + key.replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '');
+  const id = 'agentflow-' + (localSnapshot ? encodeURIComponent(key) : key.replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, ''));
   const root = vscode.Uri.from({ scheme: 'agentflow', authority: runId, path: sourceControlRootPath(key) });
-  const scm = vscode.scm.createSourceControl(id, 'Git', root);
+  const scm = localSnapshot
+    ? vscode.scm.createSourceControl(id, key === 'workspace' ? '工作区文件' : key.split('/').pop(), root)
+    : vscode.scm.createSourceControl(id, 'Git', root);
   hideInput(scm);
   scm.quickDiffProvider = {
     provideOriginalResource(uri) {
-      if (!uri || uri.scheme !== 'agentflow') return;
+      if (!uri || uri.scheme !== 'agentflow' || uri.authority !== runId) return;
+      const path = uriPath(uri);
+      if (key !== 'workspace' && !path.startsWith(key + '/')) return;
+      if (key === 'workspace' && [...controls.keys()].some(name => name !== key && path.startsWith(name + '/'))) return;
       return uri.with({ scheme: BASE_SCHEME, query: '' });
     }
   };
   let history = null;
-  try {
-    history = new AgentFlowHistoryProvider(runId, key);
-    scm.historyProvider = history;
-    history.invalidate();
-  } catch (err) {
-    console.error('[agentflow] history provider unavailable for', key, err);
+  // Directory copies share a snapshot, so synthetic providers must not show the root history as their own.
+  if (!scopedSnapshot) {
+    try {
+      history = new AgentFlowHistoryProvider(runId, key);
+      scm.historyProvider = history;
+      history.invalidate();
+    } catch (err) {
+      console.error('[agentflow] history provider unavailable for', key, err);
+    }
   }
   context.subscriptions.push(scm);
   return { name: key, scm, history, index: null, workingTree: null, untracked: null };
@@ -489,9 +521,25 @@ function attachRepoGroups(control) {
   return control;
 }
 
-function changesForRepo(changes, name) {
-  const key = workspaceRepoName(name);
-  return (changes || []).filter(item => changeRepositoryName(item) === key);
+function syncRepoControls(context, runId, controls, names, changes, localSnapshot, refreshHistory, isolatedLocalSources) {
+  const repos = repositoriesFromChanges(changes, names);
+  const active = new Set(repos.map(repo => repo.name));
+  const scopedSnapshot = localSnapshot && !isolatedLocalSources && repos.some(repo => repo.name !== 'workspace');
+  for (const [name, control] of controls) {
+    if (!active.has(name)) {
+      control.scm.dispose();
+      controls.delete(name);
+    }
+  }
+  for (const repo of repos) {
+    let control = controls.get(repo.name);
+    if (!control) {
+      control = attachRepoGroups(createRepoSourceControl(context, runId, repo.name, localSnapshot, scopedSnapshot, controls));
+      controls.set(repo.name, control);
+    }
+    applyRepoChanges(control, runId, repo.changes);
+    if (refreshHistory && control.history) control.history.invalidate();
+  }
 }
 
 function changesSignature(changes) {
@@ -501,6 +549,23 @@ function changesSignature(changes) {
     String(item.index || ' '),
     String(item.worktree || ' ')
   ].join('\t')).sort().join('\n');
+}
+
+function snapshotFileEvents(runId, previous, current) {
+  const old = new Map(previous.map(item => [item.path, item]));
+  const events = [];
+  for (const item of current) {
+    const prior = old.get(item.path);
+    old.delete(item.path);
+    if (prior && prior.revision === item.revision && changeCode(prior) === changeCode(item)) continue;
+    const type = changeCode(item) === 'D' ? vscode.FileChangeType.Deleted : vscode.FileChangeType.Changed;
+    events.push({ type, uri: workspaceUri(runId, item.path, 'agentflow') });
+  }
+  for (const item of old.values()) {
+    const type = changeCode(item) === 'U' ? vscode.FileChangeType.Deleted : vscode.FileChangeType.Changed;
+    events.push({ type, uri: workspaceUri(runId, item.path, 'agentflow') });
+  }
+  return events;
 }
 
 function applyRepoChanges(control, runId, changes) {
@@ -528,7 +593,7 @@ function applyRepoChanges(control, runId, changes) {
   control.scm.count = indexStates.length + workStates.length + untrackedStates.length;
 }
 
-async function refreshWorkspace(runId, fs, baseFs, controls, decorations, options = {}) {
+async function refreshWorkspace(context, runId, fs, baseFs, controls, decorations, options = {}) {
   const info = await fetchJSON(`/api/runs/${encodeURIComponent(runId)}/workspace`);
   if (!info.available) {
     throw workspaceGone(new Error(info.reason || '工作区不可用'));
@@ -536,19 +601,21 @@ async function refreshWorkspace(runId, fs, baseFs, controls, decorations, option
   const changes = Array.isArray(info.changes) ? info.changes : [];
   const force = !!options.force;
   const refreshHistory = force || options.history === true;
-  if (!force && changesSignature(changes) === changesSignature(fs._changes)) {
-    return info;
-  }
-  fs.invalidate();
-  if (baseFs && typeof baseFs.invalidate === 'function') baseFs.invalidate();
+  const names = Array.isArray(info.repositories) ? info.repositories : [...controls.keys()];
+  const repos = repositoriesFromChanges(changes, names);
+  const matchingRepos = repos.length === controls.size && repos.every(repo => controls.has(repo.name));
+  const statusChanged = !matchingRepos || changesSignature(changes) !== changesSignature(fs._changes);
+  const localSnapshot = info.localSnapshot === true;
+  const fileEvents = localSnapshot ? snapshotFileEvents(runId, fs._changes, changes) : [];
   fs._changes = changes;
-  for (const control of controls) {
-    applyRepoChanges(control, runId, changesForRepo(changes, control.name));
-    if (refreshHistory && control.history && typeof control.history.invalidate === 'function') {
-      control.history.invalidate();
-    }
+  if (force || statusChanged || fileEvents.length) fs.invalidate();
+  if (!localSnapshot && (force || statusChanged)) baseFs.invalidate();
+  if (force || statusChanged) {
+    syncRepoControls(context, runId, controls, names, changes, localSnapshot, refreshHistory, info.isolatedLocalSources === true);
+    decorations.fire(undefined);
   }
-  decorations.fire(undefined);
+  if (fileEvents.length) fs._emitter.fire(fileEvents);
+  if (fs.review) await fs.refreshReviewFiles();
   return info;
 }
 
@@ -558,7 +625,7 @@ function startStatusAutoRefresh(context, runId, fs, baseFs, controls, decoration
   let disposed = false;
   const tick = (force) => {
     if (inflight) return inflight;
-    inflight = refreshWorkspace(runId, fs, baseFs, controls, decorations, { force: !!force }).catch(err => {
+    inflight = refreshWorkspace(context, runId, fs, baseFs, controls, decorations, { force: !!force }).catch(err => {
       if (err && err.workspaceGone) {
         // The run finished and its workspace was cleaned; nothing will change.
         disposed = true;
@@ -659,32 +726,31 @@ function activate(context) {
   registerWorkspaceTerminal(context,runId);
   const names = repositoryNames(context);
   const initialChanges = configuredChanges();
-  const controls = [];
+  const controls = new Map();
   context.subscriptions.push(vscode.commands.registerCommand('agentflow.openChange', openChange));
   context.subscriptions.push(vscode.commands.registerCommand('agentflow.refresh', async () => {
     try {
-      await refreshWorkspace(runId, fs, baseFs, controls, decorations, { force: true });
+      await refreshWorkspace(context, runId, fs, baseFs, controls, decorations, { force: true });
     } catch (err) {
       console.error('[agentflow] refresh failed', err);
       vscode.window.showErrorMessage('刷新工作区失败');
     }
   }));
-  for (const name of (names.length ? names : ['workspace'])) {
-    try {
-      const control = attachRepoGroups(createRepoSourceControl(context, runId, name));
-      applyRepoChanges(control, runId, changesForRepo(initialChanges, name));
-      controls.push(control);
-    } catch (err) {
-      console.error('[agentflow] failed to register SCM for', name, err);
-    }
-  }
-  const fs = new AgentFlowFS(runId);
+  const query = uriQuery(folder.uri);
+  syncRepoControls(context, runId, controls, names, initialChanges, query.get('localSnapshot') === '1', false, query.get('isolatedLocalSources') === '1');
+  const fs = new AgentFlowFS(runId, query.has('focus'));
   if (initialChanges.length) fs._changes = initialChanges;
   const baseFs = new AgentFlowBaseFS(runId);
   const decorations = new vscode.EventEmitter();
   context.subscriptions.push(decorations);
   context.subscriptions.push(vscode.workspace.registerFileSystemProvider('agentflow', fs, { isCaseSensitive: true, isReadonly: uriQuery(folder.uri).get('writable') !== '1' }));
   context.subscriptions.push(vscode.workspace.registerFileSystemProvider(BASE_SCHEME, baseFs, { isCaseSensitive: true, isReadonly: true }));
+  const initialFile = query.get('focus');
+  if (initialFile) {
+    vscode.commands.executeCommand('vscode.open', workspaceUri(runId, initialFile, 'agentflow')).then(undefined, () => {
+      vscode.window.showWarningMessage('无法打开审核草稿，请从文件树重新选择');
+    });
+  }
   if (typeof vscode.workspace.registerFileSearchProvider === 'function') {
     context.subscriptions.push(vscode.workspace.registerFileSearchProvider('agentflow', {
       async provideFileSearchResults(query) {
@@ -736,6 +802,13 @@ function activate(context) {
     }
     console.error('[agentflow] failed to load workspace tree', err);
   });
+  return {
+    extendMarkdownIt(markdownIt) {
+      // Task documents can contain untrusted HTML. Render it as text because
+      // the bundled Markdown preview runs on the LoopForge origin.
+      return markdownIt.set({ html: false });
+    }
+  };
 }
 
 exports.activate = activate;

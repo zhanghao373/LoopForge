@@ -195,6 +195,9 @@ func mockGateResult(agent domain.AgentDefinition, resultPath string) domain.Gate
 	if decision == "rework" && result.ActionRequired == "" {
 		result.ActionRequired = "请上游节点根据评审发现完成修复后重新提交"
 	}
+	if decision == "rework" {
+		result.ReworkTargets = mockDirectives(agent.Prompt, "rework-target")
+	}
 	for _, value := range mockDirectives(agent.Prompt, "finding") {
 		parts := strings.SplitN(value, "|", 3)
 		finding := domain.GateFinding{Title: strings.TrimSpace(parts[0])}

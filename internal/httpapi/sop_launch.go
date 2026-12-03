@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,25 +17,31 @@ import (
 )
 
 type sopLaunchOptions struct {
-	RequiresSource bool                  `json:"requiresSource"`
-	DefaultRunner  string                `json:"defaultRunner"`
-	Runners        []sopLaunchRunner     `json:"runners"`
-	Cloud          sopLaunchRunner       `json:"cloud"`
-	CLIs           []engine.SOPLaunchCLI `json:"clis"`
+	LocalSourceGroups   []string              `json:"localSourceGroups,omitempty"`
+	LocalBranchDelivery bool                  `json:"localBranchDelivery,omitempty"`
+	RequiresSource      bool                  `json:"requiresSource"`
+	DefaultRunner       string                `json:"defaultRunner"`
+	Runners             []sopLaunchRunner     `json:"runners"`
+	Cloud               sopLaunchRunner       `json:"cloud"`
+	CLIs                []engine.SOPLaunchCLI `json:"clis"`
 }
 
 type sopLaunchRunner struct {
-	Auth  map[string]string `json:"auth,omitempty"`
-	ID    string            `json:"id,omitempty"`
-	Name  string            `json:"name"`
-	Error string            `json:"error,omitempty"`
+	IsolatedLocalSources bool              `json:"isolatedLocalSources,omitempty"`
+	LocalBranchDelivery  bool              `json:"localBranchDelivery,omitempty"`
+	Auth                 map[string]string `json:"auth,omitempty"`
+	ID                   string            `json:"id,omitempty"`
+	Name                 string            `json:"name"`
+	Error                string            `json:"error,omitempty"`
 }
 
 type sopLaunchRequest struct {
-	Mode        string   `json:"mode"`
-	RunnerID    string   `json:"runnerId,omitempty"`
-	SourcePath  string   `json:"sourcePath,omitempty"`
-	SourcePaths []string `json:"sourcePaths,omitempty"`
+	SourceGroups        map[string]string `json:"sourceGroups,omitempty"`
+	LocalBranchDelivery bool              `json:"localBranchDelivery,omitempty"`
+	Mode                string            `json:"mode"`
+	RunnerID            string            `json:"runnerId,omitempty"`
+	SourcePath          string            `json:"sourcePath,omitempty"`
+	SourcePaths         []string          `json:"sourcePaths,omitempty"`
 }
 
 func (r sopLaunchRequest) localSources() []string {
@@ -77,7 +84,7 @@ func (h *runsHandlers) sopLaunchOptions(c *gin.Context) {
 		return
 	}
 	user, _ := h.repo.User(current.ID)
-	out := sopLaunchOptions{DefaultRunner: h.repo.DefaultRunner(user.ID), Runners: []sopLaunchRunner{}, CLIs: items, RequiresSource: sopLaunchNeedsSource(wf)}
+	out := sopLaunchOptions{LocalSourceGroups: wf.LocalSourceLaunchGroups(), DefaultRunner: h.repo.DefaultRunner(user.ID), Runners: []sopLaunchRunner{}, CLIs: items, RequiresSource: sopLaunchNeedsSource(wf), LocalBranchDelivery: runtime.PersonalExecutorsOnly() && wf.SupportsLocalBranchDelivery()}
 	for _, runner := range h.repo.Runners() {
 		if runner.OwnerUserID == current.ID {
 			out.Runners = append(out.Runners, launchRunnerStatus(runner, user, items, true))
@@ -107,7 +114,7 @@ func catalogCanUseWorkflowInProject(wf domain.WorkflowDefinition, projectID stri
 }
 
 func launchRunnerStatus(runner domain.Runner, user domain.User, items []engine.SOPLaunchCLI, private bool) sopLaunchRunner {
-	out := sopLaunchRunner{ID: runner.ID, Name: runner.Name, Auth: map[string]string{}}
+	out := sopLaunchRunner{IsolatedLocalSources: private && runner.SupportsIsolatedLocalSources(), ID: runner.ID, Name: runner.Name, Auth: map[string]string{}, LocalBranchDelivery: private && runner.SupportsLocalBranchDelivery()}
 	if runner.Status != domain.RunnerStatusOnline {
 		out.Error = runner.Name + " 当前离线"
 		return out
@@ -187,8 +194,8 @@ func (h *runsHandlers) runnerLocalSources(ctx context.Context, runner domain.Run
 	return sources, err
 }
 
-func (h *runsHandlers) validatedLocalSources(ctx context.Context, runner domain.Runner, paths []string) ([]string, error) {
-	if len(paths) == 1 {
+func (h *runsHandlers) validatedLocalSources(ctx context.Context, runner domain.Runner, paths []string, branchDelivery bool) ([]string, error) {
+	if len(paths) == 1 && !branchDelivery {
 		sources, err := h.runnerLocalSources(ctx, runner, paths[0])
 		if err != nil {
 			return nil, err
@@ -200,10 +207,10 @@ func (h *runsHandlers) validatedLocalSources(ctx context.Context, runner domain.
 	}
 	var resolved []string
 	err := h.requestLocalSources(ctx, runner, domain.RunnerWorkspaceRequest{
-		Operation: domain.RunnerWorkspaceOperationValidateLocalSources, LocalSourcePaths: paths,
+		Operation: domain.RunnerWorkspaceOperationValidateLocalSources, LocalSourcePaths: paths, LocalBranchDelivery: branchDelivery,
 	}, &resolved)
-	if err == nil && len(resolved) == 0 {
-		err = fmt.Errorf("请选择可用的项目目录")
+	if err == nil && len(resolved) != len(paths) {
+		err = fmt.Errorf("请选择有效且不同的项目目录")
 	}
 	return resolved, err
 }
@@ -238,6 +245,9 @@ func (h *runsHandlers) resolveSOPLaunch(ctx context.Context, requested sopLaunch
 		return result, err
 	}
 	paths := requested.localSources()
+	if requested.LocalBranchDelivery && (!runtime.PersonalExecutorsOnly() || requested.Mode != "runner" || len(paths) == 0 || !workflow.SupportsLocalBranchDelivery()) {
+		return result, fmt.Errorf("提交到本地分支需要本机 Git 目录、人工验收和交付节点")
+	}
 	switch requested.Mode {
 	case "runner":
 		runner, ok := h.repo.Runner(strings.TrimSpace(requested.RunnerID))
@@ -252,7 +262,18 @@ func (h *runsHandlers) resolveSOPLaunch(ctx context.Context, requested sopLaunch
 			if !runtime.PersonalExecutorsOnly() {
 				return result, fmt.Errorf("当前部署未启用本机目录运行")
 			}
-			sources, err := h.validatedLocalSources(ctx, runner, paths)
+			if requested.LocalBranchDelivery && !runner.SupportsLocalBranchDelivery() {
+				return result, fmt.Errorf("本地分支交付需要执行机器升级至 %s", domain.RunnerVersionLocalBranchDelivery)
+			}
+			groups := workflow.LocalSourceLaunchGroups()
+			if len(groups) == 2 && len(paths) < 2 {
+				return result, fmt.Errorf("前后端并行需要分别选择前端和后端目录")
+			}
+			if len(paths) > 1 && !runner.SupportsIsolatedLocalSources() {
+				return result, fmt.Errorf("多目录 Git 隔离需要执行机器升级至 %s", domain.RunnerVersionIsolatedLocalSources)
+			}
+			deliveryForGroups := requested.LocalBranchDelivery && len(groups) > 0 && len(paths) > 1
+			sources, err := h.validatedLocalSources(ctx, runner, paths, requested.LocalBranchDelivery && !deliveryForGroups)
 			if err != nil {
 				return result, err
 			}
@@ -260,6 +281,28 @@ func (h *runsHandlers) resolveSOPLaunch(ctx context.Context, requested sopLaunch
 				result.LocalSourcePath = sources[0]
 			} else {
 				result.LocalSourcePaths = sources
+			}
+			result.LocalBranchDelivery = requested.LocalBranchDelivery
+			if len(sources) > 1 {
+				result.LocalSourcesIsolated = true
+				bindings, err := bindSOPLocalSourceGroups(groups, requested.SourceGroups, paths, sources)
+				if err != nil {
+					return result, err
+				}
+				result.LocalSourceGroups = bindings
+				if deliveryForGroups {
+					directories := domain.LocalSourceDirectories(sources)
+					targets := domain.LocalSourceDeliveryDirectories(directories, bindings)
+					gitSources := make([]string, 0, len(targets))
+					for i, directory := range directories {
+						if slices.Contains(targets, directory) {
+							gitSources = append(gitSources, sources[i])
+						}
+					}
+					if _, err := h.validatedLocalSources(ctx, runner, gitSources, true); err != nil {
+						return result, err
+					}
+				}
 			}
 		}
 		result.ExecutionRunnerID = runner.ID
@@ -277,4 +320,26 @@ func (h *runsHandlers) resolveSOPLaunch(ctx context.Context, requested sopLaunch
 	}
 	result.ExecutionMode = domain.ExecutionModeRunner
 	return result, nil
+}
+
+func bindSOPLocalSourceGroups(groups []string, choices map[string]string, paths, sources []string) (map[string]string, error) {
+	directories := domain.LocalSourceDirectories(sources)
+	byPath := make(map[string]string, len(paths))
+	for i, path := range paths {
+		byPath[path] = directories[i]
+	}
+	bindings := make(map[string]string, len(groups))
+	used := make(map[string]bool, len(groups))
+	for _, group := range groups {
+		directory := byPath[choices[group]]
+		if directory == "" {
+			return nil, fmt.Errorf("请选择前端或后端节点对应的代码目录")
+		}
+		if used[directory] {
+			return nil, fmt.Errorf("前端和后端必须使用不同的代码目录")
+		}
+		bindings[group] = directory
+		used[directory] = true
+	}
+	return bindings, nil
 }

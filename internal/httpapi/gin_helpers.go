@@ -145,10 +145,23 @@ func securityHeaders() gin.HandlerFunc {
 			// Real vscode-web workbench + extension-host iframe, same-origin only.
 			frameOptions = "SAMEORIGIN"
 			scriptSrc := "'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:"
+			baseSrc := "'self'"
+			assetSrc := "'self' data: blob:"
 			if strings.HasPrefix(path, "/vscode-web/") {
 				scriptSrc += " 'unsafe-inline'"
 			}
-			csp = "default-src 'self'; script-src " + scriptSrc + "; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+			const webviewPre = "/vscode-web/out/vs/workbench/contrib/webview/browser/pre/"
+			const resourceOrigin = " https://*.vscode-resource.vscode-cdn.net"
+			switch path {
+			case webviewPre + "index.html", webviewPre + "index-no-csp.html", webviewPre + "fake.html":
+				// VS Code's sandboxed preview resolves relative assets against a
+				// virtual URL that the bundled service worker maps to workspace files.
+				baseSrc += resourceOrigin
+			}
+			if path == webviewPre+"fake.html" {
+				assetSrc += resourceOrigin
+			}
+			csp = "default-src 'self'; script-src " + scriptSrc + "; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data:; img-src " + assetSrc + "; connect-src 'self'; object-src 'none'; base-uri " + baseSrc + "; frame-ancestors 'self'; form-action 'self'"
 		}
 		c.Header("X-Frame-Options", frameOptions)
 		c.Header("Content-Security-Policy", csp)

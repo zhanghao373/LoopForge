@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, write } from "./api";
 import {
   addedFileDiff,
   diffTotals,
@@ -15,6 +15,8 @@ const IDLE = {
   truncated: false,
   files: [],
   repositories: [],
+  localSourcePath: "",
+  localBranchName: "",
   additions: 0,
   deletions: 0,
 };
@@ -54,6 +56,8 @@ export function useWorkspaceChanges(runId, { active = false, interval = 6000 } =
             // A reclaimed workspace is the usual state once the work is
             // pushed; the branch on the code host is still where its changes live.
             repositories: info.repositoryDetails || [],
+            localSourcePath: info.localSourcePath || "",
+            localBranchName: info.localBranchName || "",
           });
           return;
         }
@@ -70,6 +74,8 @@ export function useWorkspaceChanges(runId, { active = false, interval = 6000 } =
           // Branch names come from the run record, not the workspace: they let
           // the empty state point at the code host when everything is already committed.
           repositories: info?.repositoryDetails || [],
+          localSourcePath: info?.localSourcePath || "",
+          localBranchName: info?.localBranchName || "",
           ...diffTotals(files),
         });
       })
@@ -108,5 +114,14 @@ export function useWorkspaceChanges(runId, { active = false, interval = 6000 } =
     return null;
   }, []);
 
-  return { ...state, refresh, loadFile };
+  const deliverLocalBranch = useCallback(async (branch = "") => {
+    const id = runIdRef.current;
+    if (!id) throw new Error("尚未绑定本地工作区");
+    return write(
+      `${workspacePath(id)}/deliver-local-branch`,
+      branch ? { branch } : {},
+    );
+  }, []);
+
+  return { ...state, refresh, loadFile, deliverLocalBranch };
 }

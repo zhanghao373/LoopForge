@@ -614,6 +614,9 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 			if model := command.AgentCLI.Model; model != "" {
 				command.Argv = withCursorModelArg(command.Argv, CursorModelID(model, command.AgentCLI.Effort, req.Command.Credentials.AgentCLI[AgentCLICursor].Models))
 			}
+		case AgentCLIAntigravity:
+			command = WithCommandEnvironment(command, antigravityLoginEnvironment())
+			command.Argv = withAntigravityLocalLoginArgv(command.Argv, command.AgentCLI)
 		}
 	}
 	nativeArgv := append([]string(nil), command.Argv...)

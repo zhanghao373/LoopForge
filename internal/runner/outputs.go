@@ -132,6 +132,12 @@ func readOutputFiles(workspace string, rels []string) (files map[string]string, 
 // patch inventory is reported: the workspace root without repositories,
 // otherwise each repository's checkout directory.
 func patchInventoryDirs(inv *domain.RunnerInvocation) []string {
+	if inv != nil && inv.LocalSourcesIsolated {
+		if inv.LocalSourceDirectory != "" {
+			return []string{inv.LocalSourceDirectory}
+		}
+		return inv.SourceDirectories()
+	}
 	repositories := invocationRepositoryContexts(inv)
 	if len(repositories) == 0 {
 		return []string{""}

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestRunViewProjectionPreservesHTTPClipping(t *testing.T) {
 	}
 	defer s.Close()
 	for _, text := range []string{"", "short", strings.Repeat("x", 2500), strings.Repeat("x", 10000), strings.Repeat("中文测试", 3000)} {
-		run := domain.Run{ID: "detail-query", Status: "succeeded", Nodes: map[string]*domain.NodeRun{"n": {NodeID: "n", Output: text, Error: text, Feedback: text, Activity: text, SessionID: "session"}}}
+		run := domain.Run{ID: "detail-query", Status: "succeeded", Nodes: map[string]*domain.NodeRun{"n": {NodeID: "n", Output: text, Error: text, Feedback: text, Activity: text, SessionID: "session", ReworkCount: 3, ReworksByGate: map[string]int{"qa": 1}}}}
 		if err := s.PutRun(run); err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +71,7 @@ func TestRunViewProjectionPreservesHTTPClipping(t *testing.T) {
 		}
 		want := publicRun(run, false).Nodes["n"]
 		got := publicRun(view, false).Nodes["n"]
-		if *got != *want {
+		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("detail clipping changed for %d bytes", len(text))
 		}
 		if len(view.Nodes["n"].Output) > 2501*4 {

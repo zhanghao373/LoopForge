@@ -66,6 +66,7 @@ type AgentToolSession struct {
 	IssueID           string
 	WorkspaceToken    string
 	RunID             string
+	ReviewNodeID      string
 	// ChatSessionID/ChatOwnerID identify the ordinary conversation this turn
 	// belongs to, so Main Bot can open and bind a temporary workspace there.
 	ChatSessionID string

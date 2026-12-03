@@ -60,6 +60,28 @@ func TestAssistantGenerationClaimCheckpointAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestAssistantGenerationSteerPreservesTheAcceptedMessage(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	g := domain.AssistantGeneration{ID: "turn", SessionID: "review", UserID: 11, Status: "running"}
+	if err = s.BeginAssistantGeneration(g); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SteerAssistantGeneration(g.UserID, g.SessionID, g.ID, domain.AssistantSteer{Content: "先应用这条审核意见"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SteerAssistantGeneration(g.UserID, g.SessionID, g.ID, domain.AssistantSteer{Content: "稍后补充"}); err == nil {
+		t.Fatal("a second request replaced a pending steer")
+	}
+	saved, _ := s.PeekAssistantGeneration(g.UserID, g.SessionID)
+	if !saved.CancelRequested || saved.Steer == nil || saved.Steer.Content != "先应用这条审核意见" {
+		t.Fatalf("pending steer was lost: %+v", saved.Steer)
+	}
+}
+
 func TestPeekAssistantGenerationLeavesStaleTurnRunning(t *testing.T) {
 	s, err := OpenTest()
 	if err != nil {

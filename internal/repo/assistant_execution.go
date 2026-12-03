@@ -25,6 +25,9 @@ func (r *AssistantRepo) SetAssistantRuntimeMode(userID int64, id, projectID, mod
 			return err
 		}
 		item := decodeAssistantSession(row)
+		if item.ReviewNodeID != "" && mode != domain.AssistantModeWorkspace {
+			return fmt.Errorf("审核会话固定使用本次 SOP 的工作区")
+		}
 		var active assistantGenerationRow
 		err := tx.Where("session_id = ? AND status = ?", row.ID, "running").Take(&active).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

@@ -19,7 +19,7 @@ function openRunFromId(id,opts={}){
   showRunDetail(id);
 }
 function updateApprovalBadge(){
-  const n=approvalItems().length;
+  const n=approvalItems().length+(Number(state.attentionExtraCount)||0);
   const badge=$('#approvalNavBadge');
   if(!badge)return;
   badge.hidden=!n;
@@ -378,8 +378,8 @@ function credentialCatalogAction(action,row,catalog,button){
 // Platform features depend on these, in the order people should configure them.
 function credentialKinds(){
   if(!state.data?.capabilities?.personalExecutors)return CREDENTIAL_KINDS;
-  const modelKeys=['codexApiKey','agentCli.cursor','claudeCodeApiKey'];
-  return CREDENTIAL_KINDS.filter(kind=>kind.group!=='model').concat(modelKeys.map(credentialKind));
+  const modelKeys=['codexApiKey','agentCli.cursor','agentCli.agy','claudeCodeApiKey'];
+  return CREDENTIAL_KINDS.filter(kind=>kind.group!=='model').concat(modelKeys.map(credentialKind).filter(Boolean));
 }
 function recommendedCredentialKeys(){
   return ['gitToken',state.data?.capabilities?.personalExecutors?'codexApiKey':'codeBuddyApiKey'];

@@ -42,6 +42,8 @@ import {
 } from "./RichContent";
 import { DraftCard } from "./SidePanel";
 import ArtifactPanel from "./ArtifactPanel";
+import LocalSourcePicker from "./LocalSourcePicker";
+import WorkspaceIDE from "./WorkspaceIDE";
 import { useWorkspaceChanges } from "./useWorkspaceChanges";
 import { localId } from "./local-id.js";
 import RunAlerts from "./RunAlerts";
@@ -398,6 +400,11 @@ export default function App() {
   // conversations bind the temporary workspace opened by Main Bot.
   const workspaceRunId =
     chat.session?.workspaceRunId || chat.session?.runId || "";
+  const reviewNodeId = chat.session?.reviewNodeId || "";
+  const reviewRun = reviewNodeId ? conversationRuns.find((run) => run.id === workspaceRunId) : null;
+  const reviewNode = reviewRun?.nodes?.[reviewNodeId];
+  const review = reviewRun?.status === "waiting" && !reviewRun.pauseRequested && reviewNode?.status === "waiting_approval" &&
+    reviewNode?.approvalReview?.sessionId === chat.session?.id ? reviewNode.approvalReview : null;
   const workspaceChanges = useWorkspaceChanges(workspaceRunId, {
     active: panel && panelView === "changes",
   });
@@ -459,15 +466,36 @@ export default function App() {
   const selectedModel = chat.models.find((m) => m.id === chat.model);
   const modelLabel =
     selectedModel?.name?.replace(/^Claude-/, "").replace(/^GPT-/, "") || "模型";
-  // The CLI switch is only for a conversation that has not started. A reply
-  // in flight, or one already saved, keeps that CLI; another CLI needs a new chat.
+  // Active/latest CLI badge for the conversation header; mid-conversation CLI
+  // switching remains available between turns so Codex / Cursor / Antigravity /
+  // Claude Code can relay or cross-review on the same workspace.
+  const crossReviewAnchor = useRef(null);
   const lockedExecutorId = chat.session
-    ? conversationEngine(chat.session.messages, chat.models, chat.session.executor) ||
-      (chat.busy ? chat.executor : "")
+    ? (chat.busy ? chat.executor : "") ||
+      conversationEngine(chat.session.messages, chat.models, chat.session.executor)
     : "";
   const pinnedExecutor = lockedExecutorId
     ? (chat.executors || []).find((item) => item.id === lockedExecutorId)
     : undefined;
+  const crossReviewOptions = (chat.executors || [])
+    .filter((item) => item.id !== (lockedExecutorId || chat.executor))
+    .map((item) => ({
+      id: item.id,
+      label: `用 ${item.label} 交叉审查`,
+      description: "切换至此 CLI 对当前改动与方案做独立只读核查",
+      icon: "eye",
+    }));
+  async function launchCrossReview(targetExecutorId) {
+    closeMenu();
+    if (!targetExecutorId || chat.busy) return;
+    chat.setExecutor(targetExecutorId);
+    follow.current = true;
+    await chat.send({
+      text: "请作为独立交叉审查者（只读核查，不要直接改写文件），结合当前会话上下文并检查工作区的 git status / git diff，重点排查潜在 Bug、边界条件遗漏、并发或安全隐患，并给出可落地的修复建议。",
+      approvalMode: approval,
+      executorOverride: targetExecutorId,
+    });
+  }
   const projectOptions = projectPickerOptions(
     chat.projects,
     chat.user,
@@ -952,7 +980,7 @@ export default function App() {
     chat.activeId && chat.session?.id === chat.activeId &&
     (messages.length || chat.busy || sidebarArtifacts.length || conversationRuns.length),
   );
-  const artifactPanelVisible = panel && conversationStarted;
+  const artifactPanelVisible = panel && conversationStarted && !review;
   useEffect(() => {
     if (conversationStarted)
       setMenu((current) => (current?.type === "host" || current?.type === "project" ? null : current));
@@ -1159,6 +1187,7 @@ export default function App() {
         artifactPresence.animating && "artifact-transitioning",
         artifactPresence.phase === "entering" && "artifact-entering",
         artifactPresence.phase === "closing" && "artifact-closing",
+        review && "approval-review-layout",
       ].filter(Boolean).join(" ")}
       style={{ "--sidebar-width": `${sidebarWidth}px` }}
     >
@@ -1247,7 +1276,7 @@ export default function App() {
               {pinnedExecutor ? (
                 <span
                   className="conversation-engine"
-                  title={`本对话使用 ${pinnedExecutor.label}，对话开始后不能切换 CLI；换 CLI 请新建对话`}
+                  title={`当前会话最近使用 ${pinnedExecutor.label}；可在下方随时切换其他 CLI 接力，或点击右上角「交叉审查」`}
                 >
                   <ModelProviderIcon
                     brand={engineBrand(pinnedExecutor.id)}
@@ -1261,8 +1290,52 @@ export default function App() {
           ) : null}
         </div>
         <div className="header-actions">
+          {reviewNodeId && window.parent !== window ? (
+            <button type="button" className="quiet-button" onClick={() => window.parent.postMessage({
+              type: "agentflow-return-to-approval", sessionId: chat.session.id, runId: workspaceRunId, nodeId: reviewNodeId,
+            }, location.origin)}>返回审核</button>
+          ) : null}
           {chat.session ? (
             <>
+              {conversationStarted ? (
+                <LocalSourcePicker
+                  chat={chat}
+                  boundPath={workspaceChanges.localSourcePath}
+                  onOpenChanges={() => {
+                    setPanelView("changes");
+                    setPanel(true);
+                  }}
+                />
+              ) : null}
+              {conversationStarted && !chat.busy && !chat.readOnly && crossReviewOptions.length > 0 ? (
+                <div className="menu-anchor">
+                  <button
+                    ref={crossReviewAnchor}
+                    type="button"
+                    className="conversation-project"
+                    title="调用另一款异构 CLI 对当前对话改动与方案进行独立交叉审查"
+                    aria-label="交叉审查"
+                    aria-haspopup="listbox"
+                    aria-expanded={menu?.type === "cross-review"}
+                    onClick={() =>
+                      setMenu(menu?.type === "cross-review" ? null : { type: "cross-review" })
+                    }
+                  >
+                    <HarnessIcon name="eye" size={12} interactive={false} />
+                    <span>交叉审查</span>
+                    <HarnessIcon name="chevron-down" size={11} interactive={false} />
+                  </button>
+                  <SelectMenu
+                    open={menu?.type === "cross-review"}
+                    label="选择交叉审查 CLI"
+                    value=""
+                    options={crossReviewOptions}
+                    onSelect={(id) => void launchCrossReview(id)}
+                    onClose={closeMenu}
+                    anchorRef={crossReviewAnchor}
+                  />
+                </div>
+              ) : null}
               {conversationStarted ? <ExecutionMachinePicker chat={chat} onManage={() => navigate("runners")} /> : null}
               {projectName ? (
                 <div className="menu-anchor conversation-project-anchor">
@@ -1306,7 +1379,7 @@ export default function App() {
               <Participants session={chat.session} users={chat.users} />
             </>
           ) : null}
-          {conversationStarted && workspaceRunId ? (
+          {conversationStarted && workspaceRunId && !review ? (
             <button
               type="button"
               className={`panel-toggle changes-toggle ${panel && panelView === "changes" ? "active" : ""}`}
@@ -1334,7 +1407,7 @@ export default function App() {
               ) : null}
             </button>
           ) : null}
-          {conversationStarted ? <button
+          {conversationStarted && !review ? <button
             type="button"
             className={`panel-toggle ${panel ? "active" : ""}`}
             data-hover-ink-control=""
@@ -1545,6 +1618,11 @@ export default function App() {
             ) : null}
           </div>
         </aside>
+      ) : null}
+      {review ? (
+        <section className="approval-review-editor" aria-label="审核工作区">
+          <WorkspaceIDE runId={workspaceRunId} file={review.files?.[0]?.path} />
+        </section>
       ) : null}
       <main
         className={`conversation-main ${!chat.activeId ? "empty-conversation" : ""}`}
@@ -1835,6 +1913,12 @@ export default function App() {
                 {!conversationStarted ? (
                 <div className="composer-context">
                   <ExecutionMachinePicker chat={chat} onManage={() => navigate("runners")} />
+                  {chat.localMode ? (
+                    <>
+                      <ChevronRightSmall />
+                      <LocalSourcePicker chat={chat} boundPath={workspaceChanges.localSourcePath} />
+                    </>
+                  ) : null}
                   <ChevronRightSmall />
                   <div className="menu-anchor">
                     <button
@@ -2123,7 +2207,7 @@ export default function App() {
                         e.target.value = "";
                       }}
                     />
-                    {chat.executors.length > 1 && !pinnedExecutor ? (
+                    {chat.executors.length > 1 && !chat.busy && !chat.readOnly ? (
                       <PermissionPicker
                         label="CLI"
                         options={chat.executors.map((executor) => {
@@ -2189,8 +2273,8 @@ export default function App() {
                     {!chat.busy || text.trim() || attachments.length ? (
                       <button
                         className="send-button"
-                        aria-label={chat.busy ? "排队发送" : "发送消息"}
-                        title={chat.busy ? "当前回复结束后自动发送" : undefined}
+                        aria-label={chat.steerOnSend ? "引导当前回复" : chat.busy ? "排队发送" : "发送消息"}
+                        title={chat.steerOnSend ? "停止当前生成，用这条消息继续" : chat.busy ? "当前回复结束后自动发送" : undefined}
                         disabled={
                           !chat.ready ||
                           chat.submitting ||

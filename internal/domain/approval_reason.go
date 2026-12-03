@@ -38,10 +38,24 @@ func ApprovalWaitReason(run Run, nodeID string) string {
 		b.WriteString("；不通过可打回到" + approvalNodeLabel(wf, node.RejectTo) + "重做")
 	}
 	b.WriteString("。")
-	if instructions := strings.TrimSpace(node.TaskPrompt); instructions != "" {
+	if instructions := strings.TrimSpace(wf.ApprovalInstructions(node)); instructions != "" {
 		b.WriteString("确认要求：" + instructions)
 	}
 	return b.String()
+}
+
+// ApprovalInstructions updates legacy wording when displaying an existing
+// personal SOP run after the switch to workspace-only document review.
+func (wf WorkflowDefinition) ApprovalInstructions(node WorkflowNode) string {
+	if wf.ID == LocalSOPDocumentWorkflow {
+		switch node.ID {
+		case "scope":
+			return strings.ReplaceAll(node.TaskPrompt, "绑定本机需求文档目录后，批准会先同步这版提纲和辅助材料，再进入技术方案。", "技术方案节点将读取本轮获批材料。")
+		case "design-accept":
+			return strings.ReplaceAll(node.TaskPrompt, "关联本机需求目录时，审批前打开或编辑本机草稿并保存，批准会读取这份草稿供后续 Spec 使用。", "需要修改时用 AI 交互更新工作区产物。通过后，后续 Spec 使用获批方案版本。")
+		}
+	}
+	return node.TaskPrompt
 }
 
 // approvalNeighbors returns the labels of the steps feeding into and

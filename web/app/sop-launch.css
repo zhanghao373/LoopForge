@@ -100,3 +100,17 @@
   width: auto;
   margin: 0;
 }
+
+#sopLaunchSourceGroups {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.sop-launch-group-path {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

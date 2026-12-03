@@ -174,3 +174,28 @@ test("a reclaimed workspace still points at the work branch on the code host", (
     "https://github.com/example/agent-flow/compare/main...feature/fix-1",
   );
 });
+
+test("delivers isolated local worktree changes back to a host Git branch", async () => {
+  const deliverLocalBranch = vi.fn().mockResolvedValue({
+    branch: "loopforge/chat-abcd1234",
+  });
+  const refresh = vi.fn();
+  render(
+    <ChangesPanel
+      changes={readyChanges({
+        localSourcePath: "/Users/dev/LoopForge",
+        localBranchName: "loopforge/chat-abcd1234",
+        deliverLocalBranch,
+        refresh,
+      })}
+    />,
+  );
+  expect(screen.getByText("LoopForge")).toBeInTheDocument();
+  expect(screen.getByText("loopforge/chat-abcd1234")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "写回本地分支" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "已写回原仓库分支 loopforge/chat-abcd1234",
+  );
+  expect(deliverLocalBranch).toHaveBeenCalledWith("loopforge/chat-abcd1234");
+  expect(refresh).toHaveBeenCalled();
+});

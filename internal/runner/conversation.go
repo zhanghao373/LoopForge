@@ -85,6 +85,10 @@ func (d *Daemon) conversationProcess(ctx context.Context, request domain.RunnerW
 				gate.Unlock()
 				return nil, nil, err
 			}
+			if err := d.checkoutInvocationWorkspace(envCtx, workspace, request.PreparationInvocation); err != nil {
+				gate.Unlock()
+				return nil, nil, fmt.Errorf("prepare workspace repositories: %w", err)
+			}
 			sb, release, err := d.acquireTaskSandbox(envCtx, task)
 			if err != nil {
 				gate.Unlock()

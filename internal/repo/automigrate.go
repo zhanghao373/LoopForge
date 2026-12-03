@@ -60,7 +60,8 @@ func autoMigrateIncremental(db *gorm.DB) error {
 
 func needsUTF8MB4Table(model any) bool {
 	switch model.(type) {
-	case domain.BotInteraction, pageFeedbackRow, pageFeedbackImageRow:
+	case domain.BotInteraction, pageFeedbackRow, pageFeedbackImageRow,
+		codeReviewSessionRow, codeReviewRoundRow, codeReviewThreadRow, codeReviewCommentRow:
 		return true
 	}
 	return false

@@ -55,6 +55,13 @@ func (e *Engine) StartWithRepositoriesContext(workflowID, input string, reposito
 }
 
 func (e *Engine) StartSelectedSOP(wf domain.WorkflowDefinition, input string, repositories []domain.RepositoryContext, executionContext domain.TelemetryContext) (domain.Run, error) {
+	if executionContext.LocalBranchDelivery {
+		if !wf.SupportsLocalBranchDelivery() || len(repositories) != 0 || executionContext.ExecutionRunnerID == "" ||
+			len(domain.LocalSourceSelection(executionContext.LocalSourcePath, executionContext.LocalSourcePaths)) == 0 {
+			return domain.Run{}, fmt.Errorf("本地分支交付需要本机 Git 目录和人工验收")
+		}
+		wf = appendLocalBranchDelivery(wf)
+	}
 	return e.startWorkflowDefinition(wf, input, repositories, executionContext, false)
 }
 

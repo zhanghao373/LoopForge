@@ -35,15 +35,23 @@ func prepareAssistantAgentCLIInvocation(kind string, o assistantEngineInvocation
 	if err := runtime.WriteAgentCLIMCPConfig(kind, runtime.AgentCLIHome{Base: o.Root, Rel: "home"}, entries, runtime.AgentCLIMCPOptions{ReadOnly: !o.Workspace}); err != nil {
 		return assistantCLIInvocation{}, err
 	}
+	if kind == runtime.AgentCLICursor && o.ReviewOnly {
+		if err := runtime.InstallCursorReviewGuard(o.Root); err != nil {
+			return assistantCLIInvocation{}, err
+		}
+	}
 	resume := ""
 	if o.Resume {
 		if resume = readAgentCLISession(o.Root, kind, o.SessionID); !agentCLISessionValid(resume) {
 			return assistantCLIInvocation{resumeMissing: true}, nil
 		}
 	}
-	systemFile := filepath.Join(o.Root, kind+"-system.md")
-	if err := os.WriteFile(systemFile, []byte(o.SystemPrompt), 0o600); err != nil {
-		return assistantCLIInvocation{}, err
+	systemFile := ""
+	if !o.ReviewOnly {
+		systemFile = filepath.Join(o.Root, kind+"-system.md")
+		if err := os.WriteFile(systemFile, []byte(o.SystemPrompt), 0o600); err != nil {
+			return assistantCLIInvocation{}, err
+		}
 	}
 	agentFile := ""
 	if kind == runtime.AgentCLIKimi {
@@ -56,7 +64,7 @@ func prepareAssistantAgentCLIInvocation(kind string, o assistantEngineInvocation
 	}
 	command := runtime.AgentCLICommand(kind, runtime.AgentCLICommandOptions{
 		Binary: o.Bin, Model: o.Model, Effort: o.Effort, Resume: resume, Prompt: o.Prompt,
-		SystemPrompt: o.SystemPrompt, SystemPromptFile: systemFile, Chat: true, Workspace: o.Workspace, AgentFile: agentFile,
+		SystemPrompt: o.SystemPrompt, SystemPromptFile: systemFile, Chat: true, Workspace: o.Workspace, ReviewOnly: o.ReviewOnly, AgentFile: agentFile,
 	})
 	command.CredentialBindings = []runtime.CredentialBinding{runtime.BindAgentCLI}
 	translate := runtime.NewAgentCLITranslator(kind)
@@ -69,14 +77,14 @@ func prepareAssistantAgentCLIInvocation(kind string, o assistantEngineInvocation
 			out := translate(line)
 			for i, translated := range out {
 				out[i] = assistantAgentCLILine(kind, translated, &native)
-				if agentCLISessionValid(native) {
+				if !o.ReviewOnly && agentCLISessionValid(native) {
 					_ = writeAgentCLISession(o.Root, kind, o.SessionID, native)
 				}
 			}
 			return out
 		},
 		finish: func(ok bool) {
-			if agentCLISessionValid(native) {
+			if !o.ReviewOnly && agentCLISessionValid(native) {
 				_ = writeAgentCLISession(o.Root, kind, o.SessionID, native)
 			}
 		},

@@ -17,6 +17,7 @@ import (
 type linearImportRequest struct {
 	ProjectID       string                    `json:"projectId"`
 	LinearProjectID string                    `json:"linearProjectId"`
+	IssueIDs        []string                  `json:"issueIds"`
 	APIKey          string                    `json:"apiKey"`
 	Connection      string                    `json:"connection"`
 	Filter          tracker.LinearIssueFilter `json:"filter"`
@@ -83,8 +84,12 @@ func (h *syncHandlers) linearRequest(c *gin.Context, needsSelection bool) (linea
 	}
 	req.LinearProjectID = strings.TrimSpace(req.LinearProjectID)
 	req.Filter.Query = strings.TrimSpace(req.Filter.Query)
-	if req.LinearProjectID == "" || len(req.LinearProjectID) > 128 {
+	if len(req.LinearProjectID) > 128 || req.Connection != "mcp" && req.LinearProjectID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择 Linear 项目"})
+		return req, false
+	}
+	if req.Filter.Assignee != "" && req.Filter.Assignee != "me" && req.Filter.Assignee != "null" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 Linear 经办人筛选"})
 		return req, false
 	}
 	if _, known := linearInitialStatus[req.Filter.State]; req.Filter.State != "" && !known {
@@ -151,6 +156,17 @@ func (h *syncHandlers) linearIssues(c *gin.Context, preview bool) {
 	if !ok {
 		return
 	}
+	selected := !preview && req.LinearProjectID == ""
+	if selected && (len(req.IssueIDs) == 0 || len(req.IssueIDs) > 20) || !selected && len(req.IssueIDs) > 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请在跨项目预览中勾选要导入的需求，每次最多 20 条"})
+		return
+	}
+	for _, id := range req.IssueIDs {
+		if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 Linear 需求 ID"})
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
 	source, token, err := h.linearConnection(ctx, c, req)
@@ -158,7 +174,13 @@ func (h *syncHandlers) linearIssues(c *gin.Context, preview bool) {
 		linearReadError(c, err)
 		return
 	}
-	issues, hasMore, err := source.Issues(ctx, token, req.LinearProjectID, req.Filter, preview)
+	var issues []tracker.LinearIssue
+	var hasMore bool
+	if selected {
+		issues, err = h.linearMCP.client.SelectedIssues(ctx, token, req.IssueIDs)
+	} else {
+		issues, hasMore, err = source.Issues(ctx, token, req.LinearProjectID, req.Filter, preview)
+	}
 	if err != nil {
 		linearReadError(c, err)
 		return

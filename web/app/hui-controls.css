@@ -68,6 +68,21 @@
 .hui-select-option.is-selected,
 .hui-select-option.is-selected:hover { background: var(--hui-accent-soft); }
 .hui-select-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hui-select-option.has-description {
+  height: auto;
+  min-height: 42px;
+  padding-block: 7px;
+  white-space: normal;
+  line-height: 1.35;
+}
+.hui-select-option.has-description .hui-select-option-label { overflow-wrap: anywhere; }
+.hui-select-option-description {
+  display: block;
+  margin-top: 2px;
+  color: var(--hui-tertiary);
+  font-size: 12px;
+}
+
 .hui-select-option-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--hui-tertiary); font-size: 12px; }
 .hui-select-check { color: var(--hui-accent); }
 .hui-select-group { flex: none; padding: 8px 10px 4px; color: var(--hui-tertiary); font: 500 11.5px/1.3 var(--hui-sans); cursor: default; user-select: none; }

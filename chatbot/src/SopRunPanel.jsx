@@ -383,6 +383,29 @@ export default function SopRunPanel({
                 全部流程节点
               </button>
             ) : null}
+            {definition?.interactionMode === "code_review" &&
+            node.status === "waiting_approval" &&
+            typeof window !== "undefined" &&
+            window.parent !== window ? (
+              <div className="sop-cr-callout" style={{ marginBottom: 10 }}>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() =>
+                    window.parent.postMessage(
+                      {
+                        type: "agentflow-open-code-review",
+                        runId: run.id,
+                        nodeId: definition.id,
+                      },
+                      window.location.origin,
+                    )
+                  }
+                >
+                  打开 PR 代码评审工作台
+                </button>
+              </div>
+            ) : null}
             <SlidingTabs className="node-tabs" aria-label="节点详情">
               <button
                 role="tab"

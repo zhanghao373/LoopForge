@@ -47,7 +47,7 @@ type eventBatcher struct {
 // executeSandboxProcess runs a prepared command through a sandbox created on
 // the execution machine while retaining the runner task lease and streaming
 // process events back to the control plane.
-func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTask, sandbox flowruntime.Sandbox, command flowruntime.CommandSpec) execResult {
+func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTask, sandbox flowruntime.Sandbox, command flowruntime.CommandSpec, startupEvents ...domain.TelemetryEvent) execResult {
 	batcher := newEventBatcher(task, d.client)
 	if err := d.client.StartTask(ctx, task.ID); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("start: %v", err)}
@@ -68,6 +68,9 @@ func (d *Daemon) executeSandboxProcess(ctx context.Context, task domain.RunnerTa
 			batcher.addObservation(event)
 			batcher.addLine("system", event.Message)
 		}
+	}
+	for _, event := range startupEvents {
+		sink(event)
 	}
 	go func() {
 		output, err := sandbox.Exec(execCtx, command, sink)

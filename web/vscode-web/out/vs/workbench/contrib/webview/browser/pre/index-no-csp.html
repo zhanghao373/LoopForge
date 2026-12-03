@@ -341,6 +341,13 @@
 
 				const parentOrigin = searchParams.get('parentOrigin');
 
+				// LoopForge serves the built-in Markdown preview alongside the workbench.
+				if (searchParams.get('extensionId') === 'vscode.markdown-language-features'
+					&& parentOrigin === location.origin && window.parent !== window
+					&& window.parent.location.origin === location.origin) {
+					return start(parentOrigin);
+				}
+
 				const hostname = location.hostname;
 
 				if (!crypto.subtle) {

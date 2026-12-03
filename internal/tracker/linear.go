@@ -53,6 +53,7 @@ type LinearIssueFilter struct {
 	State    string `json:"state"`
 	Priority *int   `json:"priority"`
 	Query    string `json:"query"`
+	Assignee string `json:"assignee"`
 }
 
 type linearPage[T any] struct {
@@ -101,6 +102,21 @@ func (c *LinearClient) Projects(ctx context.Context, key string) ([]LinearProjec
 
 func (c *LinearClient) Issues(ctx context.Context, key, projectID string, selected LinearIssueFilter, preview bool) ([]LinearIssue, bool, error) {
 	filter := map[string]any{}
+	switch selected.Assignee {
+	case "me":
+		var data struct {
+			Viewer struct{ ID string }
+		}
+		if err := c.query(ctx, key, `query ImportViewer { viewer { id } }`, nil, &data); err != nil {
+			return nil, false, err
+		}
+		if data.Viewer.ID == "" {
+			return nil, false, errLinearRequest
+		}
+		filter["assignee"] = map[string]any{"id": map[string]string{"eq": data.Viewer.ID}}
+	case "null":
+		filter["assignee"] = map[string]bool{"null": true}
+	}
 	if selected.State != "" {
 		filter["state"] = map[string]any{"type": map[string]string{"eq": selected.State}}
 	}

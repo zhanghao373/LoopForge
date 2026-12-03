@@ -300,6 +300,12 @@ func (r *AssistantRepo) SteerAssistantGeneration(userID int64, sessionID, id str
 			return fmt.Errorf("生成已结束或不存在")
 		}
 		g := decodeGeneration(row)
+		if g.Steer != nil {
+			return fmt.Errorf("当前回复已收到引导，正在切换")
+		}
+		if row.CancelRequested {
+			return fmt.Errorf("当前回复正在停止")
+		}
 		g.Steer = &steer
 		return tx.Model(&row).Updates(map[string]any{"cancel_requested": true, "payload": mustJSON(g), "updated_at": r.generationClock()}).Error
 	})

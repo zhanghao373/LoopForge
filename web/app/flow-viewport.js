@@ -46,7 +46,7 @@ const flowViewport=(()=>{
     const nodes=state.workflow?.nodes||[];
     if(!nodes.length)return null;
     let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
-    nodes.forEach(n=>{const p=n.position||{x:0,y:0},s=nodeSize(n.id);x0=Math.min(x0,p.x);y0=Math.min(y0,p.y);x1=Math.max(x1,p.x+s.w);y1=Math.max(y1,p.y+s.h+(n.rejectTo?60:0))});
+    nodes.forEach(n=>{const p=n.position||{x:0,y:0},s=nodeSize(n.id);x0=Math.min(x0,p.x);y0=Math.min(y0,p.y);x1=Math.max(x1,p.x+s.w);y1=Math.max(y1,p.y+s.h+(n.rejectTo||n.reworkTargets?.length?60:0))});
     return {x:x0,y:y0,w:x1-x0,h:y1-y0};
   }
   function fit(opts={}){

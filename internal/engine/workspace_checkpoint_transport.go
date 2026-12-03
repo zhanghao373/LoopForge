@@ -42,10 +42,20 @@ func workspaceOperationLabel(operation string) string {
 		return "记录工作区准备结果"
 	case domain.RunnerWorkspaceOperationArtifacts:
 		return "恢复归档产物"
+	case domain.RunnerWorkspaceOperationArchiveReviewDrafts:
+		return "移出旧审核目录"
+	case domain.RunnerWorkspaceOperationReadReviewDraft:
+		return "读取旧审核稿"
 	case domain.RunnerWorkspaceOperationBrowser:
 		return "连接 Agent 浏览器"
 	case domain.RunnerWorkspaceOperationTerminal:
 		return "访问工作区终端"
+	case domain.RunnerWorkspaceOperationSnapshotTrees:
+		return "捕获工作区评审快照"
+	case domain.RunnerWorkspaceOperationTreeDiff:
+		return "读取工作区轮次差异"
+	case domain.RunnerWorkspaceOperationRestoreTrees:
+		return "恢复只读评审基线"
 	default:
 		return "访问工作区"
 	}
@@ -136,7 +146,9 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 	}
 	transfer := domain.IsWorkspaceCheckpointTransferOperation(request.Operation)
 	probe := request.Operation == domain.RunnerWorkspaceOperationCheckpointStatus
-	if !probe && !transfer && request.Operation != domain.RunnerWorkspaceOperationPreparationRecord && request.Operation != domain.RunnerWorkspaceOperationPrepare && request.Operation != domain.RunnerWorkspaceOperationPreparationStatus && request.Operation != domain.RunnerWorkspaceOperationTerminal && request.Operation != domain.RunnerWorkspaceOperationCheckpoint && request.Operation != domain.RunnerWorkspaceOperationRestore && request.Operation != domain.RunnerWorkspaceOperationReclaim && request.Operation != domain.RunnerWorkspaceOperationArtifacts {
+	treeRead := request.Operation == domain.RunnerWorkspaceOperationSnapshotTrees || request.Operation == domain.RunnerWorkspaceOperationTreeDiff || request.Operation == domain.RunnerWorkspaceOperationRestoreTrees
+	reviewOperation := approvalWorkspaceOperation(run, request)
+	if !probe && !treeRead && !transfer && !reviewOperation && request.Operation != domain.RunnerWorkspaceOperationPreparationRecord && request.Operation != domain.RunnerWorkspaceOperationPrepare && request.Operation != domain.RunnerWorkspaceOperationPreparationStatus && request.Operation != domain.RunnerWorkspaceOperationTerminal && request.Operation != domain.RunnerWorkspaceOperationCheckpoint && request.Operation != domain.RunnerWorkspaceOperationRestore && request.Operation != domain.RunnerWorkspaceOperationReclaim && request.Operation != domain.RunnerWorkspaceOperationArtifacts {
 		http.Error(w, "unsupported operation", 400)
 		return
 	}
@@ -144,10 +156,10 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "invalid terminal request", 400)
 		return
 	}
-	artifactsAllowed := request.Operation == domain.RunnerWorkspaceOperationArtifacts && (run.IsWorkspace() || run.Status != "running" && run.Status != "queued" && !run.HasActiveNode())
+	artifactsAllowed := (request.Operation == domain.RunnerWorkspaceOperationArtifacts || reviewOperation) && (run.IsWorkspace() || run.Status != "running" && run.Status != "queued" && !run.HasActiveNode())
 	interactive := request.Operation == domain.RunnerWorkspaceOperationPreparationRecord || request.Operation == domain.RunnerWorkspaceOperationPrepare || request.Operation == domain.RunnerWorkspaceOperationPreparationStatus || request.Operation == domain.RunnerWorkspaceOperationTerminal
 	transferAux := transfer && request.Operation != domain.RunnerWorkspaceOperationCheckpointExport && request.Operation != domain.RunnerWorkspaceOperationCheckpointCommit
-	if !probe && !interactive && (sharesWorkspace(run) || !artifactsAllowed && !transferAux && !e.conversationWorkspaceIdle(run)) {
+	if !probe && !treeRead && !interactive && (sharesWorkspace(run) || !artifactsAllowed && !transferAux && !e.conversationWorkspaceIdle(run)) {
 		http.Error(w, "workspace in use", 409)
 		return
 	}
@@ -238,6 +250,8 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 			} else {
 				result = runtime.WorkspaceCheckpointStatus(root)
 			}
+		} else if treeRead {
+			result = localWorkspaceTreeOperation(r.Context(), root, run, request)
 		} else if transfer {
 			if request.Operation == domain.RunnerWorkspaceOperationCheckpointCommit {
 				if err := e.discardEmptyWorkspaceContainer(r.Context(), run.ID, root); err != nil {
@@ -257,6 +271,41 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 				result.Error = err.Error()
 			} else {
 				result.Payload = json.RawMessage(`{"reclaimed":true}`)
+			}
+		} else if reviewOperation {
+			switch request.Operation {
+			case domain.RunnerWorkspaceOperationArchiveReviewDrafts:
+				if err := runtime.ArchiveApprovalDrafts(e.sandboxes.Root(), root, request.Path); err != nil {
+					result.Error = err.Error()
+				} else {
+					result.Payload = json.RawMessage(`{"archived":true}`)
+				}
+			case domain.RunnerWorkspaceOperationWrite:
+				sha, err := runtime.WriteWorkspaceFile(root, request.Path, request.Content, request.ExpectedSHA256)
+				if err != nil {
+					result.Error = err.Error()
+				} else {
+					result.Payload, _ = json.Marshal(map[string]string{"sha256": sha})
+				}
+			case domain.RunnerWorkspaceOperationReadReviewDraft, domain.RunnerWorkspaceOperationFile:
+				read := runtime.ReadApprovalReviewFile
+				if request.Operation == domain.RunnerWorkspaceOperationReadReviewDraft {
+					read = func(root, path string) (string, error) {
+						return runtime.ReadLegacyApprovalDraft(e.sandboxes.Root(), root, path)
+					}
+				}
+				content, err := read(root, request.Path)
+				if err != nil {
+					result.Error = err.Error()
+					if errors.Is(err, os.ErrNotExist) {
+						result.Status = http.StatusNotFound
+					}
+				} else {
+					result.Payload, _ = json.Marshal(map[string]string{"content": content, "sha256": runtime.WorkspaceContentSHA(content)})
+				}
+			default:
+				result.Status = http.StatusBadRequest
+				result.Error = "unsupported workspace operation"
 			}
 		} else if request.Operation == domain.RunnerWorkspaceOperationArtifacts {
 			restored, err := runtime.RestoreMissingWorkspaceArtifacts(root, request.ArtifactFiles)

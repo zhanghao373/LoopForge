@@ -23,6 +23,7 @@ var ExcludePathspecs = []string{
 	":(exclude)config/mcporter.json",
 	":(exclude)**/mcporter.json",
 	":(exclude).agentflow/**",
+	":(exclude)review-artifacts/**",
 	// Go & PHP & Rust & Ruby
 	":(exclude)vendor/**",
 	":(exclude)**/vendor/**",
@@ -411,6 +412,9 @@ func IsDependencyPath(rel string) bool {
 func IsSOPDeliverableOrControlFile(rel string) bool {
 	rel = filepath.ToSlash(UnquoteLsFilesPath(rel))
 	if rel == ".agentflow" || strings.HasPrefix(rel, ".agentflow/") {
+		return true
+	}
+	if rel == "review-artifacts" || strings.HasPrefix(rel, "review-artifacts/") {
 		return true
 	}
 	if rel == ".codebuddy" || strings.HasPrefix(rel, ".codebuddy/") {

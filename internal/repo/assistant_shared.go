@@ -70,6 +70,34 @@ func (r *AssistantRepo) EnsureRunAssistantSession(runID, projectID, title string
 	}
 	return saved, nil
 }
+
+func (r *AssistantRepo) EnsureApprovalReviewSession(run domain.Run, nodeID, id string, userID int64) (domain.AssistantSession, error) {
+	target := domain.AssistantExecutionTarget{Pool: domain.ExecutionModeCloud}
+	if run.ExecutionContext.ExecutionRunnerID != "" {
+		target = domain.AssistantExecutionTarget{Pool: domain.ExecutionModeRunner, RunnerID: run.ExecutionContext.ExecutionRunnerID}
+	}
+	title := "AI 审核 · " + run.WorkflowSnapshot.Name
+	for _, node := range run.WorkflowSnapshot.Nodes {
+		if node.ID == nodeID && node.Name != "" {
+			title = "AI 审核 · " + node.Name
+			break
+		}
+	}
+	now := time.Now().UTC()
+	s := domain.AssistantSession{
+		ID: id, RunID: run.ID, ReviewNodeID: nodeID, ProjectID: run.ExecutionContext.ProjectID, Title: title, TitleEdited: true,
+		UserID: userID, Shared: true, Source: domain.AssistantSourceSOP, CreatedAt: now, UpdatedAt: now,
+		ExecutionTarget: &target, RuntimeMode: domain.AssistantModeWorkspace,
+	}
+	row := assistantSessionRow{ID: id, UserID: userID, ProjectID: s.ProjectID, Title: title, Source: s.Source, Payload: mustJSON(s), Created: &now, Updated: &now}
+	if err := r.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return s, err
+	}
+	if saved, ok := r.SharedAssistantSession(id); ok && saved.RunID == s.RunID && saved.ReviewNodeID == nodeID {
+		return saved, nil
+	}
+	return s, fmt.Errorf("审核会话不可用")
+}
 func (r *AssistantRepo) ListSharedAssistantSessions() []domain.AssistantSession {
 	rows, err := r.findAssistantSessionSummaries("id LIKE ?", "sop-%")
 	if err != nil {
@@ -140,6 +168,9 @@ func (r *AssistantRepo) PutSharedAssistantReceipt(userID int64, next domain.Assi
 }
 
 func validSharedAssistantSession(s domain.AssistantSession) bool {
+	if s.ReviewNodeID != "" {
+		return s.Shared && s.RunID != "" && strings.HasPrefix(s.ID, "sop-review-")
+	}
 	root := RunAssistantSessionID(s.RunID)
 	return s.Shared && s.RunID != "" && (s.ID == root || (s.ParentSessionID != "" && s.RootSessionID == root && strings.HasPrefix(s.ID, "sop-branch-")))
 }

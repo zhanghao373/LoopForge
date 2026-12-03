@@ -73,6 +73,7 @@ func (p agentCLIProvider) Prepare(in providerInvocation) (CommandSpec, error) {
 		Binary: in.Executor.Binary, Model: in.Executor.Model, Effort: in.Executor.Effort,
 		Resume: in.Options.ResumeSessionID, Prompt: positionalPrompt(in),
 		SystemPrompt: in.Compiled.SystemPrompt, SystemPromptFile: systemFile, Extra: in.Executor.Args,
+		ReviewOnly: in.Options.ReadOnlyWorkspace,
 	})
 	command.CredentialBindings = []CredentialBinding{BindAgentCLI, BindGit, BindMCP}
 	command.PrivateHome = true
@@ -93,8 +94,9 @@ type AgentCLICommandOptions struct {
 	// Chat runs the CLI for AI 对话 on the control plane: MCP tools stay
 	// available, shell, file writes and web access do not. The MCP
 	// configuration (WriteAgentCLIMCPConfig ReadOnly) completes the policy.
-	Chat      bool
-	Workspace bool
+	Chat       bool
+	Workspace  bool
+	ReviewOnly bool
 	// AgentFile is Kimi Code's chat agent definition (WriteKimiChatAgent).
 	AgentFile string
 }
@@ -119,7 +121,7 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 	extra := append([]string{}, o.Extra...)
 	var argv []string
 	readOnly := o.Chat && !o.Workspace
-	options := AgentCLIOptions{Model: model, ReadOnly: readOnly}
+	options := AgentCLIOptions{Model: model, ReadOnly: readOnly, ReviewOnly: o.ReviewOnly}
 	switch kind {
 	case AgentCLIOpenCode:
 		argv = []string{binary, "run", "--format", "json", "--thinking"}
@@ -135,9 +137,13 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 		options.SystemPromptFile = o.SystemPromptFile
 		argv = append(append(argv, extra...), prompt)
 	case AgentCLICursor:
-		// Chat relies on the deny rules of .cursor/cli-config.json; --force
-		// still approves the MCP tools.
-		argv = []string{binary, "-p", "--output-format", "stream-json", "--stream-partial-output", "--trust", "--force", "--approve-mcps"}
+		argv = []string{binary, "-p", "--output-format", "stream-json", "--stream-partial-output", "--trust"}
+		if o.ReviewOnly {
+			argv = append(argv, "--mode", "ask")
+		} else {
+			// Chat uses the deny rules in cli-config.json while approving MCP tools.
+			argv = append(argv, "--force", "--approve-mcps")
+		}
 		if model != "" {
 			// ApplyAgentCLICredential re-resolves this against the owner's
 			// saved catalog, which only the credential carries.

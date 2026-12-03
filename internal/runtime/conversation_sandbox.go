@@ -141,11 +141,27 @@ func resolveNativeConversationBinary(provider string) (string, error) {
 	}
 	home, _ := os.UserHomeDir()
 	if strings.TrimSpace(home) != "" {
-		if candidate := filepath.Join(home, ".local", "bin", binary); fileIsExecutable(candidate) {
-			return candidate, nil
+		for _, candidate := range []string{
+			filepath.Join(home, ".local", "bin", binary),
+			filepath.Join(home, ".antigravity", "antigravity", "bin", binary),
+			filepath.Join(home, "bin", binary),
+			filepath.Join(home, "Applications", "Gemini.app", "Contents", "Helpers", binary),
+			filepath.Join(home, "Applications", "Antigravity.app", "Contents", "Helpers", binary),
+			filepath.Join(home, "Applications", "Antigravity.app", "Contents", "Resources", "app", "bin", binary),
+		} {
+			if fileIsExecutable(candidate) {
+				return candidate, nil
+			}
 		}
 	}
-	for _, candidate := range []string{"/usr/local/bin/" + binary, "/usr/bin/" + binary} {
+	for _, candidate := range []string{
+		"/opt/homebrew/bin/" + binary,
+		"/usr/local/bin/" + binary,
+		"/usr/bin/" + binary,
+		"/Applications/Gemini.app/Contents/Helpers/" + binary,
+		"/Applications/Antigravity.app/Contents/Helpers/" + binary,
+		"/Applications/Antigravity.app/Contents/Resources/app/bin/" + binary,
+	} {
 		if fileIsExecutable(candidate) {
 			return candidate, nil
 		}

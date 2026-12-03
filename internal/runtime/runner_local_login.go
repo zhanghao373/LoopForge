@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,6 +39,9 @@ func StageRunnerLocalLogin(ctx context.Context, provider, driver string, home Ag
 			source = filepath.Join(xdg, "cursor")
 		}
 		source = localCLIConfigDir("CURSOR_CONFIG_DIR", source)
+	case AgentCLIAntigravity:
+		directory, file = filepath.Join(".gemini", "antigravity-cli"), "antigravity-oauth-token"
+		source = filepath.Join(host, ".gemini", "antigravity-cli")
 	default:
 		return false, nil, fmt.Errorf("执行器 %s 不支持本机登录", provider)
 	}
@@ -97,6 +102,12 @@ func StageRunnerLocalLogin(ctx context.Context, provider, driver string, home Ag
 		_ = closeAndRemove()
 		return false, nil, fmt.Errorf("无法为 %s 准备本机登录状态", AgentCLILabel(provider))
 	}
+	if provider == AgentCLIAntigravity {
+		if err := dest.WriteFile("settings.json", []byte("{}"), 0o600); err != nil {
+			_ = closeAndRemove()
+			return false, nil, fmt.Errorf("无法准备 Antigravity 的账号登录配置")
+		}
+	}
 	return true, closeAndRemove, nil
 }
 
@@ -107,6 +118,10 @@ func RunnerLocalLoginHint(provider string) string {
 		return "请在执行机器上运行 codex login"
 	case "claude-code":
 		return "请在执行机器上运行 claude auth login"
+	case AgentCLIAntigravity:
+		return "请在执行机器上运行 agy 完成登录，或在执行机器配置中切为个人凭证"
+	case AgentCLICursor:
+		return "请在执行机器上运行 cursor-agent login"
 	default:
 		return "请在执行机器上运行 agent login"
 	}
@@ -161,12 +176,35 @@ func runnerLoginFromMacKeychain(ctx context.Context, provider, source, home stri
 			return nil
 		}
 		args = []string{"-s", "Claude Code-credentials"}
+	case AgentCLIAntigravity:
+		args = []string{"-s", "gemini", "-a", "antigravity"}
 	default:
 		return nil
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	data, _ := exec.CommandContext(probeCtx, "/usr/bin/security", append([]string{"find-generic-password", "-w"}, args...)...).Output()
+	data, err := exec.CommandContext(probeCtx, "/usr/bin/security", append([]string{"find-generic-password", "-w"}, args...)...).Output()
+	if err != nil {
+		return nil
+	}
+	if provider == AgentCLIAntigravity {
+		value := strings.TrimSpace(string(data))
+		if encoded, ok := strings.CutPrefix(value, "go-keyring-base64:"); ok {
+			decoded, decErr := base64.StdEncoding.DecodeString(encoded)
+			if decErr != nil {
+				return nil
+			}
+			return decoded
+		}
+		if encoded, ok := strings.CutPrefix(value, "go-keyring-encoded:"); ok {
+			decoded, decErr := hex.DecodeString(encoded)
+			if decErr != nil {
+				return nil
+			}
+			return decoded
+		}
+		return []byte(value)
+	}
 	return data
 }
 
@@ -180,4 +218,27 @@ func cursorLoginEnvironment(home string, fileAuth bool) map[string]string {
 		env["AGENT_CLI_CREDENTIAL_STORE"] = "file"
 	}
 	return env
+}
+
+func antigravityLoginEnvironment() map[string]string {
+	env := map[string]string{
+		// Official agy selects ~/.gemini/antigravity-cli/antigravity-oauth-token
+		// when SSH_CONNECTION is set, isolating the staged credential inside HOME.
+		"SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0",
+	}
+	for _, key := range agentCLIHostEnv {
+		env[key] = ""
+	}
+	for _, key := range []string{"AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE"} {
+		env[key] = ""
+	}
+	return env
+}
+
+func withAntigravityLocalLoginArgv(argv []string, options AgentCLIOptions) []string {
+	if !options.ReadOnly {
+		return argv
+	}
+	inline, _ := json.Marshal(map[string]any{"permissions": agyChatPermissions})
+	return insertBeforeFlag(argv, "-p", "--settings", string(inline))
 }

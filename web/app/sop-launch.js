@@ -5,6 +5,8 @@ let launchDirectoryRevision=0;
 let launchDirectory=null;
 let launchSourceRunner=null;
 let launchPaths=[];
+let launchSourceGroups={};
+let launchIssue=null;
 
 function sopLaunchMemoryKey(projectId){
   return 'agentflow.sopLaunch.'+String(state.currentUser?.id||0)+'.'+projectId;
@@ -16,14 +18,19 @@ function readSOPLaunch(projectId){
 function rememberSOPLaunch(projectId,workflowId,payload){
   const saved=readSOPLaunch(projectId),execution=payload.execution;
   saved.workflowId=workflowId;
+  delete saved.requirementDirectories;
+  saved.mode=execution.mode;
+  saved.source=Array.isArray(execution.sourcePaths)?'directory':payload.useIssueRepositories?'issue':payload.repositoryId?'repo:'+payload.repositoryId:'';
   if(execution.mode==='runner'){
     if(execution.runnerId!==saved.runnerId){
       delete saved.directory;
       delete saved.directories;
+      delete saved.sourceGroups;
     }
     saved.runnerId=execution.runnerId;
-    if(execution.sourcePaths?.length){
+    if(Array.isArray(execution.sourcePaths)){
       saved.directories=execution.sourcePaths;
+      saved.sourceGroups={...saved.sourceGroups,...execution.sourceGroups};
       delete saved.directory;
       saved.localSource='directory';
     }else if(payload.repositoryId)saved.localSource='git';
@@ -36,6 +43,7 @@ function switchSOPLaunchSourceRunner(id){
   launchSourceRunner=id;
   const saved=readSOPLaunch(launchProjectID);
   launchPaths=id&&id===saved.runnerId?[...(saved.directories||[saved.directory].filter(Boolean))]:[];
+  launchSourceGroups=id&&id===saved.runnerId?{...saved.sourceGroups}:{};
   $('#sopLaunchPath').value='';
 }
 function sopLaunchSelectedPaths(){
@@ -57,6 +65,7 @@ function paintSOPLaunchDirectorySelection(){
     remove.onclick=()=>{
       launchPaths=launchPaths.filter(candidate=>candidate!==path);
       paintSOPLaunch();
+      rememberSOPLaunchChoice();
     };
     row.append(label,remove);
     return row;
@@ -70,9 +79,11 @@ function addSOPLaunchDirectory(path){
   if(selected&&!launchPaths.includes(selected))launchPaths.push(selected);
   if(!launchDirectory||$('#sopLaunchPath').value.trim()===path)$('#sopLaunchPath').value='';
   paintSOPLaunch();
+  rememberSOPLaunchChoice();
 }
-function openSOPLaunch(workflowId){
+function openSOPLaunch(workflowId,issueDispatch=null){
   const enabled=!!state.data?.capabilities?.personalExecutors;
+  launchIssue=issueDispatch;
   $('#sopLaunchSettings').hidden=!enabled;
   $('#runWorkflowChoice').onchange=()=>{
     renderSOPLaunchNodes();
@@ -80,22 +91,24 @@ function openSOPLaunch(workflowId){
   };
   $('#runInput').oninput=enabled?()=>paintSOPLaunch():null;
   if(!enabled){renderSOPLaunchNodes();return}
-  launchProjectID=currentProject()?.id||'';
+  launchProjectID=launchIssue?.issue.projectId||currentProject()?.id||'';
   launchSourceRunner=null;
   switchSOPLaunchSourceRunner('');
   const select=$('#runWorkflowChoice'),saved=readSOPLaunch(launchProjectID);
   if(!workflowId&&Array.from(select.options).some(option=>option.value===saved.workflowId))select.value=saved.workflowId;
   if(!select.value&&select.options.length)select.selectedIndex=0;
   renderSOPLaunchNodes();
-  $('#sopLaunchEnvironment').value='runner';
+  $('#sopLaunchEnvironment').value=saved.mode==='cloud'?'cloud':'runner';
+  $('#sopLaunchLocalBranch').checked=true;
   $('#sopLaunchDetails').open=false;
-  $('#sopLaunchEnvironment').onchange=()=>{closeSOPLaunchDirectories();paintSOPLaunchSources(false);paintSOPLaunch()};
+  $('#sopLaunchEnvironment').onchange=()=>{closeSOPLaunchDirectories();paintSOPLaunchSources(false);paintSOPLaunch();rememberSOPLaunchChoice()};
   $('#sopLaunchMachine').onchange=()=>{
     closeSOPLaunchDirectories();
     switchSOPLaunchSourceRunner($('#sopLaunchMachine').value);
     paintSOPLaunch();
+    rememberSOPLaunchChoice();
   };
-  $('#sopLaunchSource').onchange=()=>{closeSOPLaunchDirectories();paintSOPLaunch()};
+  $('#sopLaunchSource').onchange=()=>{closeSOPLaunchDirectories();paintSOPLaunch();rememberSOPLaunchChoice()};
   $('#sopLaunchPath').oninput=()=>paintSOPLaunch();
   $('#sopLaunchPath').onkeydown=event=>{
     if(event.key==='Enter'){
@@ -139,16 +152,25 @@ function renderSOPLaunchNodes(){
     label.append(check,document.createTextNode(node.name));
     list.append(label);
   }
+  const nodeIDs=new Set(nodes.map(node=>node.id));
   const groups=new Set(nodes.map(node=>node.launchGroup));
-  const choices=[['','全部节点'],['frontend','仅前端'],['backend','仅后端']];
-  for(const [group,title] of choices){
-    if(!nodes.length||(group&&!groups.has(group)))continue;
+  const designNodes=['outline','scope','architecture','design-accept'];
+  const hasSpec=nodeIDs.has('development-spec')||(nodeIDs.has('backend-spec')&&nodeIDs.has('frontend-spec'));
+  const choices=[['全部节点',()=>true]];
+  if(hasSpec&&designNodes.every(id=>nodeIDs.has(id))){
+    choices.push(['仅开发',check=>!designNodes.includes(check.value)]);
+  }
+  for(const [group,title] of [['frontend','仅前端'],['backend','仅后端']]){
+    if(groups.has(group))choices.push([title,check=>!check.dataset.group||check.dataset.group===group]);
+  }
+  for(const [title,include] of choices){
+    if(!nodes.length)break;
     const button=document.createElement('button');
     button.type='button';
     button.className='button ghost small';
     button.textContent=title;
     button.onclick=()=>{
-      for(const check of list.querySelectorAll('input'))check.checked=!group||!check.dataset.group||check.dataset.group===group;
+      for(const check of list.querySelectorAll('input'))check.checked=include(check);
       updateSOPLaunchNodes();
     };
     presets.append(button);
@@ -188,6 +210,7 @@ async function loadSOPLaunchOptions(keepSelection=false){
   $('#sopLaunchSource').replaceChildren();
   $('#sopLaunchMachine').replaceChildren();
   $('#sopLaunchDirectoryField').hidden=true;
+  $('#sopLaunchSourceGroups').hidden=true;
   $('#confirmRun').disabled=true;
   if(!launchProjectID||!workflowId)return;
   try{
@@ -213,16 +236,25 @@ async function loadSOPLaunchOptions(keepSelection=false){
 }
 function paintSOPLaunchSources(first,previousSource){
   const source=$('#sopLaunchSource'),mode=$('#sopLaunchEnvironment').value;
-  const saved=readSOPLaunch(launchProjectID),project=currentProject();
+  const saved=readSOPLaunch(launchProjectID);
+  const project=(state.data.projects||[]).find(project=>project.id===launchProjectID);
   const repos=(state.data.repositories||[]).filter(repo=>repo.projectId===launchProjectID&&repo.cloneUrl);
   const available=[new Option(launchOptions?.requiresSource?'请选择代码来源':'无需代码','')];
   if(mode==='runner')available.push(new Option('本机目录副本','directory'));
+  const issue=launchIssue?.issue;
+  const bound=issue&&(issue.repositoryIds?.length?issue.repositoryIds:[issue.repositoryId||project?.defaultRepositoryId].filter(Boolean));
+  if(bound?.length&&bound.every(id=>repos.some(repo=>repo.id===id)))available.push(new Option('需求绑定的 Git 仓库','issue'));
   for(const repo of repos)available.push(new Option(repo.name||repo.id,'repo:'+repo.id));
   const rememberedRepo=repos.find(repo=>repo.id===saved.repositoryId)||repos.find(repo=>repo.id===project?.defaultRepositoryId);
   let choice=previousSource??source.value;
   if(first||!available.some(option=>option.value===choice)){
+    const remembered=saved.source??(saved.localSource==='git'&&saved.repositoryId?'repo:'+saved.repositoryId:saved.localSource==='directory'?'directory':null);
     choice='';
-    if(mode==='runner'&&launchOptions?.requiresSource&&sopLaunchSelectedPaths().length)choice='directory';
+    if(available.some(option=>option.value===remembered)&&
+       (remembered!==''||!launchOptions?.requiresSource)&&
+       (remembered!=='directory'||sopLaunchSelectedPaths().length))choice=remembered;
+    else if(available.some(option=>option.value==='issue'))choice='issue';
+    else if(mode==='runner'&&launchOptions?.requiresSource&&sopLaunchSelectedPaths().length)choice='directory';
     else if(rememberedRepo&&launchOptions?.requiresSource)choice='repo:'+rememberedRepo.id;
     else if(mode==='runner'&&launchOptions?.requiresSource)choice='directory';
   }
@@ -233,6 +265,65 @@ function launchMachine(){
   return $('#sopLaunchEnvironment').value==='cloud'
     ?launchOptions?.cloud
     :launchOptions?.runners.find(runner=>runner.id===$('#sopLaunchMachine').value);
+}
+function paintSOPLaunchSourceGroups(active, paths){
+  const field=$('#sopLaunchSourceGroups');
+  const groups=active&&paths.length>1?launchOptions.localSourceGroups||[]:[];
+  field.hidden=!groups.length;
+  const used=new Set(groups.map(group=>launchSourceGroups[group]).filter(path=>paths.includes(path)));
+  const patterns={backend:/(?:^|[-_])(backend|server|api)(?:$|[-_])/i,frontend:/(?:^|[-_])(frontend|web|client|ui)(?:$|[-_])/i};
+  const labels={backend:'后端目录',frontend:'前端目录'};
+  const missing=[];
+  for(const group of groups){
+    if(paths.includes(launchSourceGroups[group]))continue;
+    const matches=paths.filter(path=>!used.has(path)&&patterns[group].test(path.split('/').at(-1)));
+    launchSourceGroups[group]=matches.length===1?matches[0]:'';
+    if(launchSourceGroups[group])used.add(launchSourceGroups[group]);
+    else missing.push(group);
+  }
+  const remaining=paths.filter(path=>!used.has(path));
+  if(remaining.length===1&&missing.length===1&&groups.length===2)launchSourceGroups[missing[0]]=remaining[0];
+  const optionsKey=JSON.stringify([groups,paths]);
+  if(field.dataset.optionsKey!==optionsKey){
+    field.dataset.optionsKey=optionsKey;
+    field.replaceChildren(...groups.map(group=>{
+      const label=document.createElement('label');
+      label.className='modal-label';
+      label.textContent=labels[group];
+      const select=document.createElement('select');
+      select.className='select';
+      select.dataset.sourceGroup=group;
+      select.setAttribute('aria-label',labels[group]);
+      select.replaceChildren(new Option('请选择目录',''),...paths.map(path=>{
+        const option=new Option(path.split('/').at(-1),path);
+        option.dataset.description=path;
+        return option;
+      }));
+      select.onchange=()=>{
+        launchSourceGroups[group]=select.value;
+        paintSOPLaunch();
+        rememberSOPLaunchChoice();
+      };
+      const fullPath=document.createElement('span');
+      fullPath.id='sopLaunchPath-'+group;
+      fullPath.className='sop-launch-group-path';
+      select.setAttribute('aria-describedby',fullPath.id);
+      label.append(select,fullPath);
+      return label;
+    }));
+  }
+  for(const select of field.querySelectorAll('select')){
+    const path=launchSourceGroups[select.dataset.sourceGroup]||'';
+    if(select.value!==path)select.value=path;
+    select.title=path;
+    const fullPath=select.nextElementSibling;
+    fullPath.textContent=path;
+    fullPath.hidden=!path;
+  }
+  const selected=groups.map(group=>launchSourceGroups[group]);
+  if(selected.some(path=>!paths.includes(path)))return '请选择前端或后端节点对应的代码目录';
+  if(new Set(selected).size!==selected.length)return '前端和后端必须使用不同的代码目录';
+  return '';
 }
 function paintSOPLaunch(){
   if(!launchOptions)return;
@@ -245,6 +336,10 @@ function paintSOPLaunch(){
   const sandboxLabel=({native:'原生沙箱',docker:'Docker 沙箱',local:'本机进程'})[sandbox?.driver]||sandbox?.name||'SOP 默认沙箱';
   const sourceLabel=directory?(paths.length===1?paths[0].split('/').at(-1)+' 副本':paths.length>1?paths.length+' 个本机目录副本':'本机目录副本'):source.selectedOptions[0]?.textContent||'';
   $('#sopLaunchDirectoryField').hidden=!directory;
+  const bindingError=paintSOPLaunchSourceGroups(directory,paths);
+  const canDeliver=directory&&paths.length&&launchOptions.localBranchDelivery;
+  $('#sopLaunchLocalBranchField').hidden=!canDeliver||!runner?.localBranchDelivery;
+  $('#sopLaunchLocalBranchHint').hidden=!canDeliver||!!runner?.localBranchDelivery;
   $('#sopLaunchMachineField').hidden=mode!=='runner'||launchOptions.runners.length<2;
   $('#sopLaunchSummary').textContent=[runner?.name||'未连接本机 Runner',sandboxLabel,sourceLabel,cliNames.join(' / ')].filter(Boolean).join(' · ');
   $('#sopLaunchCLIList').textContent=clis.map(item=>{
@@ -253,6 +348,11 @@ function paintSOPLaunch(){
   }).join('、')||'此 SOP 只运行脚本或人工确认。';
   let error=runner?.error||(!runner?'请在「执行机器」接入你的 Mac 并设为默认':'');
   if(!error&&(directory&&!paths.length||launchOptions.requiresSource&&!source.value))error='请选择本次使用的代码来源';
+  if(!error&&directory){
+    if((launchOptions.localSourceGroups||[]).length===2&&paths.length<2)error='前后端并行需要分别选择前端和后端目录';
+    else if(paths.length>1&&!runner?.isolatedLocalSources)error='升级本机 Runner 后可使用多目录 Git 隔离';
+    else error=bindingError;
+  }
   $('#sopLaunchStatus').textContent=error;
   $('#confirmRun').disabled=!!error||!$('#runInput').value.trim()||!!$('#confirmRun').dataset.starting;
   const browse=$('#sopLaunchBrowse');
@@ -263,11 +363,22 @@ function paintSOPLaunch(){
 function sopLaunchPayload(){
   paintSOPLaunch();
   if(!launchOptions||$('#confirmRun').disabled)return null;
+  return sopLaunchSelection(sopLaunchSelectedPaths());
+}
+function rememberSOPLaunchChoice(){
+  if(launchOptions)rememberSOPLaunch(launchProjectID,$('#runWorkflowChoice').value,sopLaunchSelection(launchPaths.slice()));
+}
+function sopLaunchSelection(paths){
   const mode=$('#sopLaunchEnvironment').value,source=$('#sopLaunchSource').value;
   const execution={mode};
   if(mode==='runner')execution.runnerId=$('#sopLaunchMachine').value;
-  if(source==='directory')execution.sourcePaths=sopLaunchSelectedPaths();
-  return {execution,...(source.startsWith('repo:')?{repositoryId:source.slice(5)}:{})};
+  if(source==='directory'){
+    execution.sourcePaths=paths;
+    if(paths.length>1)execution.sourceGroups=Object.fromEntries((launchOptions.localSourceGroups||[])
+      .filter(group=>paths.includes(launchSourceGroups[group])).map(group=>[group,launchSourceGroups[group]]));
+    if(launchOptions.localBranchDelivery&&launchMachine()?.localBranchDelivery&&$('#sopLaunchLocalBranch').checked)execution.localBranchDelivery=true;
+  }
+  return {execution,...(source.startsWith('repo:')?{repositoryId:source.slice(5)}:{}),...(source==='issue'?{useIssueRepositories:true}:{})};
 }
 function closeSOPLaunchDirectories(){
   launchDirectoryRevision++;

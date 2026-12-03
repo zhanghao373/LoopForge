@@ -4,9 +4,10 @@ import "./workspace-ide.css";
 // The same vscode-web workbench the SOP run record embeds (web/vscode.html),
 // pointed at the conversation's workspace run. It only knows the run ID, so a
 // conversation workspace and a borrowed SOP workspace open the same way.
-export function workspaceIDEURL(runId, { embed = false } = {}) {
+export function workspaceIDEURL(runId, { embed = false, file } = {}) {
   const params = new URLSearchParams({ run: runId });
   if (embed) params.set("embed", "1");
+  if (file) params.set("file", file);
   return `/vscode.html?${params.toString()}`;
 }
 
@@ -21,7 +22,7 @@ export function openWorkspaceIDEWindow(runId) {
   return !!win;
 }
 
-export default function WorkspaceIDE({ runId, onMaximize = () => {} }) {
+export default function WorkspaceIDE({ runId, file, onMaximize = () => {} }) {
   useEffect(() => {
     if (!runId) return undefined;
     const onMessage = (event) => {
@@ -39,7 +40,7 @@ export default function WorkspaceIDE({ runId, onMaximize = () => {} }) {
       <iframe
         className="workspace-ide-frame"
         aria-label="VS Code"
-        src={workspaceIDEURL(runId, { embed: true })}
+        src={workspaceIDEURL(runId, { embed: true, file })}
         allow="clipboard-read; clipboard-write"
       />
     </div>

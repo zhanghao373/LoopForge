@@ -8,6 +8,8 @@ import (
 const (
 	RunnerWorkspaceOperationLocalSources         = "local_sources"
 	RunnerWorkspaceOperationValidateLocalSources = "validate_local_sources"
+	RunnerWorkspaceOperationOpenArtifact         = "open_artifact"
+	RunnerWorkspaceOperationLocalSOPDocuments    = "local_sop_documents"
 	RunnerWorkspaceOperationCheckpointStatus     = "checkpoint_status"
 	RunnerWorkspaceOperationCheckpointExport     = "checkpoint_export"
 	RunnerWorkspaceOperationCheckpointRead       = "checkpoint_read"
@@ -16,7 +18,9 @@ const (
 	RunnerWorkspaceOperationCheckpointAppend     = "checkpoint_append"
 	RunnerWorkspaceOperationCheckpointCommit     = "checkpoint_commit"
 	RunnerWorkspaceOperationArtifacts            = "restore_artifacts" // additive, never replaces existing files
-	RunnerWorkspaceOperationReclaim              = "reclaim"           // service-only worker reclamation
+	RunnerWorkspaceOperationArchiveReviewDrafts  = "archive_review_drafts"
+	RunnerWorkspaceOperationReadReviewDraft      = "read_review_draft"
+	RunnerWorkspaceOperationReclaim              = "reclaim" // service-only worker reclamation
 	RunnerWorkspaceOperationCheckpoint           = "checkpoint"
 	RunnerWorkspaceOperationRestore              = "restore"
 	RunnerWorkspaceOperationPrepare              = "prepare"
@@ -33,15 +37,23 @@ const (
 	RunnerWorkspaceOperationCommit               = "commit"
 	RunnerWorkspaceOperationBrowser              = "browser"
 	RunnerWorkspaceOperationCheckouts            = "checkouts"
+	RunnerWorkspaceOperationSnapshotTrees        = "snapshot_trees"
+	RunnerWorkspaceOperationTreeDiff             = "tree_diff"
+	RunnerWorkspaceOperationRestoreTrees         = "restore_trees"
+	RunnerWorkspaceOperationDeliverLocalBranch   = "deliver_local_branch"
 )
 
 // RunnerWorkspaceRequest is a bounded workspace request sent over the
 // runner's outbound control socket. Responses are transient and are never
 // persisted in runner_tasks or the run record.
 type RunnerWorkspaceRequest struct {
-	LocalSourcePaths []string        `json:"localSourcePaths,omitempty"`
-	Conversation     json.RawMessage `json:"conversation,omitempty"`
-	RunKind          string          `json:"runKind,omitempty"`
+	LocalSOPDocuments      *LocalSOPDocumentRequest `json:"localSopDocuments,omitempty"`
+	LocalArtifact          *RunnerLocalArtifact     `json:"localArtifact,omitempty"`
+	LocalBranchDelivery    bool                     `json:"localBranchDelivery,omitempty"`
+	LocalSourcePaths       []string                 `json:"localSourcePaths,omitempty"`
+	LocalSourceDirectories []string                 `json:"localSourceDirectories,omitempty"`
+	Conversation           json.RawMessage          `json:"conversation,omitempty"`
+	RunKind                string                   `json:"runKind,omitempty"`
 	// ConcurrentEdit marks a person editing from the IDE: the runner writes and
 	// opens terminals beside running tasks instead of waiting for their fence.
 	ConcurrentEdit     bool                         `json:"concurrentEdit,omitempty"`
@@ -75,7 +87,16 @@ type RunnerWorkspaceRequest struct {
 	Path            string              `json:"path,omitempty"`
 	Query           string              `json:"query,omitempty"`
 	Ref             string              `json:"ref,omitempty"`
+	BeforeTrees     map[string]string   `json:"beforeTrees,omitempty"`
+	AfterTrees      map[string]string   `json:"afterTrees,omitempty"`
 	Repositories    []RepositoryContext `json:"repositories,omitempty"`
+}
+
+const RunnerLocalArtifactLimit = 1 << 20
+
+type RunnerLocalArtifact struct {
+	Filename string `json:"filename"`
+	Content  []byte `json:"content"`
 }
 
 // RunnerToolRequest is forwarded over the same instance-owned control socket

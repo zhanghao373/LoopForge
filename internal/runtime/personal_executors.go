@@ -8,7 +8,7 @@ func PersonalExecutorsOnly() bool {
 
 func IsPersonalExecutor(id string) bool {
 	switch id {
-	case "codex", "cursor", "claude", "claude-code":
+	case "codex", "cursor", "agy", "claude", "claude-code":
 		return true
 	default:
 		return false

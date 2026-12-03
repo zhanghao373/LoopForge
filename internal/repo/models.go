@@ -696,6 +696,56 @@ type knowledgeSubmissionRow struct {
 
 func (knowledgeSubmissionRow) TableName() string { return "knowledge_submissions" }
 
+type codeReviewSessionRow struct {
+	ID      string     `gorm:"column:id;primaryKey;size:96"`
+	RunID   string     `gorm:"column:run_id;index:idx_code_review_sessions_run_node,priority:1;size:64"`
+	NodeID  string     `gorm:"column:node_id;index:idx_code_review_sessions_run_node,priority:2;size:64"`
+	Attempt int        `gorm:"column:attempt;index:idx_code_review_sessions_run_node,priority:3"`
+	Phase   string     `gorm:"column:phase;size:32"`
+	Payload []byte     `gorm:"column:payload;type:json"`
+	Created *time.Time `gorm:"column:created_at"`
+	Updated *time.Time `gorm:"column:updated_at"`
+}
+
+func (codeReviewSessionRow) TableName() string { return "code_review_sessions" }
+
+type codeReviewRoundRow struct {
+	ID        string     `gorm:"column:id;primaryKey;size:96"`
+	SessionID string     `gorm:"column:session_id;index:idx_code_review_rounds_session,priority:1;size:96"`
+	RunID     string     `gorm:"column:run_id;index:idx_code_review_rounds_run;size:64"`
+	NodeID    string     `gorm:"column:node_id;size:64"`
+	Number    int        `gorm:"column:number;index:idx_code_review_rounds_session,priority:2"`
+	Status    string     `gorm:"column:status;size:32"`
+	Payload   []byte     `gorm:"column:payload;type:json"`
+	Started   *time.Time `gorm:"column:started_at"`
+	Finished  *time.Time `gorm:"column:finished_at"`
+}
+
+func (codeReviewRoundRow) TableName() string { return "code_review_rounds" }
+
+type codeReviewThreadRow struct {
+	ID        string     `gorm:"column:id;primaryKey;size:96"`
+	SessionID string     `gorm:"column:session_id;index:idx_code_review_threads_session;size:96"`
+	RunID     string     `gorm:"column:run_id;index:idx_code_review_threads_run;size:64"`
+	NodeID    string     `gorm:"column:node_id;size:64"`
+	Status    string     `gorm:"column:status;index:idx_code_review_threads_status;size:32"`
+	Payload   []byte     `gorm:"column:payload;type:json"`
+	Created   *time.Time `gorm:"column:created_at"`
+	Updated   *time.Time `gorm:"column:updated_at"`
+}
+
+func (codeReviewThreadRow) TableName() string { return "code_review_threads" }
+
+type codeReviewCommentRow struct {
+	ID        string     `gorm:"column:id;primaryKey;size:96"`
+	ThreadID  string     `gorm:"column:thread_id;index:idx_code_review_comments_thread,priority:1;size:96"`
+	SessionID string     `gorm:"column:session_id;index:idx_code_review_comments_session;size:96"`
+	Payload   []byte     `gorm:"column:payload;type:json"`
+	Created   *time.Time `gorm:"column:created_at;index:idx_code_review_comments_thread,priority:2"`
+}
+
+func (codeReviewCommentRow) TableName() string { return "code_review_comments" }
+
 // allModels lists every table for the sqlite test schema (AutoMigrate).
 func allModels() []any {
 	return []any{domain.BotUserBinding{}, domain.BotBindingChallenge{}, domain.BotConnection{}, domain.BotConversation{}, domain.BotInteraction{}, domain.WebChatTicket{}, notificationBotRow{}, botCredentialRow{}, domain.NotificationDelivery{},
@@ -716,5 +766,6 @@ func allModels() []any {
 		engineInstanceRow{},
 		knowledgeSettingsRow{}, knowledgeSubmissionRow{},
 		pageFeedbackRow{}, pageFeedbackImageRow{},
+		codeReviewSessionRow{}, codeReviewRoundRow{}, codeReviewThreadRow{}, codeReviewCommentRow{},
 	}
 }

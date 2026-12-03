@@ -6,7 +6,7 @@
 
 	<meta http-equiv="Content-Security-Policy"
 
-	content="default-src 'none'; script-src 'sha256-dvxt5dlghGbz8hrqqochfoKEaHIMZ+yJVRvjJnGopzs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+	content="default-src 'none'; script-src 'sha256-tr+iITGxm49m+pRcM4z7ZcpNJJ6UcCso9zbhD/FAGsg=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 
 	<!-- Disable pinch zooming -->
@@ -347,6 +347,13 @@
 				};
 
 				const parentOrigin = searchParams.get('parentOrigin');
+
+				// LoopForge serves the built-in Markdown preview alongside the workbench.
+				if (searchParams.get('extensionId') === 'vscode.markdown-language-features'
+					&& parentOrigin === location.origin && window.parent !== window
+					&& window.parent.location.origin === location.origin) {
+					return start(parentOrigin);
+				}
 
 				const hostname = location.hostname;
 

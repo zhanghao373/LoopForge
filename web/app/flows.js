@@ -249,7 +249,10 @@ function removeNode(id){
   flowHistory.record();
   wf.nodes=wf.nodes.filter(x=>x.id!==id);
   wf.edges=wf.edges.filter(e=>e.source!==id&&e.target!==id);
-  wf.nodes.forEach(x=>{if(x.rejectTo===id){x.rejectTo='';x.onFailure='fail'}});
+  wf.nodes.forEach(x=>{
+    if(x.rejectTo===id){x.rejectTo='';x.onFailure='fail'}
+    if(x.reworkTargets)x.reworkTargets=x.reworkTargets.filter(target=>target!==id);
+  });
   if(isPreviewBuildNode(id)&&wf.preview)delete wf.preview;
   if(state.selectedNode===id)state.selectedNode=null;
   if(state.renamingNode===id)state.renamingNode=null;
@@ -265,6 +268,7 @@ function duplicateNode(id){
   flowHistory.record();
   const copy=clone(n);
   Object.assign(copy,{id:uid(n.type||'node'),name:`${n.name} 副本`,position:{x:(n.position?.x||0)+40,y:(n.position?.y||0)+40},rejectTo:''});
+  delete copy.reworkTargets;
   if(copy.onFailure==='reject')copy.onFailure='fail';
   wf.nodes.push(copy);state.selectedNode=copy.id;
   dirty();renderCanvas();renderProperties();
@@ -357,7 +361,8 @@ function flowNodeHTML(n,run,ro){
   const title=state.renamingNode===n.id?`<input class="fd-rename" value="${escapeHTML(n.name)}" maxlength="120" aria-label="重命名步骤">`:escapeHTML(n.name);
   const cls=['flow-node','fd-node','t-'+kind,state.selectedNode===n.id?'sel':'',state.connectFrom===n.id?'connecting':'',status?'s-'+status:'',kind==='preview'?'preview-build':''].filter(Boolean).join(' ');
   const tags=m.tags.map(t=>`<span class="fd-tag${t.warn?' warn':''}${t.mono?' mono':''}" title="${escapeHTML(t.text)}">${escapeHTML(t.text)}</span>`).join('');
-  const outs=`<div class="fd-out ok">成功<span class="fd-port out" data-outlet="success" title="拖到下一步"></span></div>`+(kind==='preview'?'':`<div class="fd-out rj">失败打回<span class="fd-port out" data-outlet="reject" title="拖到失败时要打回的步骤"></span></div>`);
+  const reworkOutlet=n.reworkTargets?.length?'<div class="fd-out rj">按问题退回返工</div>':`<div class="fd-out rj">失败打回<span class="fd-port out" data-outlet="reject" title="拖到失败时要打回的步骤"></span></div>`;
+  const outs=`<div class="fd-out ok">成功<span class="fd-port out" data-outlet="success" title="拖到下一步"></span></div>`+(kind==='preview'?'':reworkOutlet);
   return `<div class="${cls}" data-id="${escapeHTML(n.id)}" style="left:${n.position.x}px;top:${n.position.y}px;--tint:${flowNodeTint(n)}"><span class="fd-port in" title="连到这里"></span><div class="fd-nh"><span class="fd-tile">${tile}</span><div class="fd-nt"><div class="node-title">${title}</div><div class="node-subtitle">${escapeHTML(m.subtitle)}</div></div>${status?`<span class="fd-status s-${escapeHTML(status)}">${statusText(status)||escapeHTML(status)}</span>`:''}${ro?'':`<button type="button" class="fd-more" data-node-menu aria-label="更多操作">${flowPalette.icon('more')}</button>`}</div><div class="fd-nbody">${tags}</div><div class="fd-outs">${outs}</div></div>`;
 }
 function renderCanvas(){
@@ -511,7 +516,7 @@ function connect(source,target){
 // Sets the single reject route of a node; an empty target clears it.
 function setRejectTo(nodeId,targetId){
   const wf=state.workflow,n=wf?.nodes.find(x=>x.id===nodeId);
-  if(!n)return false;
+  if(!n||n.reworkTargets?.length)return false;
   targetId=targetId||'';
   if(targetId&&isPreviewBuildNode(nodeId)){toast('预览构建节点没有失败出口');return false}
   if(targetId===nodeId){toast('不能打回到自己');return false}
@@ -580,6 +585,11 @@ function renderEdges(){
       html+=`<g class="fd-e" data-edge="${escapeHTML(e.id)}"><path class="fd-e-hit" d="${d}"/><path class="edge fd-e-path" d="${d}"/>${del((p.x+q.x)/2,(p.y+q.y)/2)}<title>${escapeHTML(a.name)} → ${escapeHTML(b.name)} · 点击删除</title></g>`;
     });
     wf.nodes.forEach(n=>{
+      for(const target of n.reworkTargets||[]){
+        const node=byId.get(target);if(!node)continue;
+        const {d}=flowRejectPath(n,node);
+        html+=`<g class="fd-e rj"><path class="edge fd-e-path reject-edge" d="${d}"/><title>${escapeHTML(n.name)} 可退回 ${escapeHTML(node.name)} 返工</title></g>`;
+      }
       const t=n.rejectTo&&byId.get(n.rejectTo);if(!t)return;
       const {d,mx,my}=flowRejectPath(n,t);
       html+=`<g class="fd-e rj" data-reject-from="${escapeHTML(n.id)}"><path class="fd-e-hit" d="${d}"/><path class="edge fd-e-path reject-edge" d="${d}"/><g class="fd-e-label" transform="translate(${mx} ${my})"><rect x="-30" y="-10" width="60" height="20" rx="10"/><text text-anchor="middle" y="3.5">失败打回</text></g>${del(mx+42,my)}<title>${escapeHTML(n.name)} 失败打回到 ${escapeHTML(t.name)} · 点击取消</title></g>`;
@@ -1025,11 +1035,21 @@ function agentBindCard(n){
     ?'A2A 读取归档的文本产物，使用服务配置的模型和工具。'
     :'所选 CLI 使用当前账号选中的执行机器。';
   const executorField=`<div class="fd-field"><label for="nodeExecutorOverride">节点执行器</label><select class="select" id="nodeExecutorOverride" data-p="executorOverrideId"><option value="">跟随角色（${escapeHTML(defaultExecutor)}）</option>${legacy}${executorOptions.join('')}</select><p class="prop-hint">${executorHint}</p></div>`;
+  const isCR=n.interactionMode==='code_review';
+  const fixExecutorIds=executorIds.filter(id=>id!=='a2a');
+  const fixExecutorOptions=fixExecutorIds.map(id=>{
+    const item=listed.find(x=>x.id===id);
+    const label=item?.name||id;
+    return `<option value="${id}" ${n.fixExecutorId===id?'selected':''} ${item?'':'disabled'}>${escapeHTML(label)}</option>`;
+  });
+  const codeReviewField=`<div class="fd-field"><label class="fd-check"><input type="checkbox" role="switch" data-code-review-mode ${isCR?'checked':''}><span>交互式代码审核（PR Review 模式）</span></label><p class="prop-hint">开启后 AI 先只读初审并挂出行级评论，随后停在前台 PR 评审台，支持与 AI 辩论收敛及切换不同 Backend 多轮原位修改。</p>${isCR?`<label for="nodeFixExecutor" style="margin-top:6px">默认修复 CLI（可在评审台按轮切换）</label><select class="select" id="nodeFixExecutor" data-p="fixExecutorId"><option value="">跟随上游开发或当前节点</option>${fixExecutorOptions.join('')}</select>`:''}</div>`;
   if(isPersonalSOP())return `${executorField}
-    <div class="fd-field"><label for="personalNodeRole">执行角色</label><select class="select" id="personalNodeRole" data-p="agentId">${opts}</select><button type="button" class="fd-btn ghost sm" id="openBoundAgent">编辑角色提示词</button></div>`;
+    <div class="fd-field"><label for="personalNodeRole">执行角色</label><select class="select" id="personalNodeRole" data-p="agentId">${opts}</select><button type="button" class="fd-btn ghost sm" id="openBoundAgent">编辑角色提示词</button></div>
+    ${codeReviewField}`;
   return `<div class="fd-field"><label>这个步骤用哪个角色</label><select class="select" data-p="agentId">${opts}</select><p class="prop-hint">${hint}</p></div>
     ${executorField}
-    <div class="fd-role"><div class="fd-role-h"><span class="fd-tile" style="--tint:${flowPalette.roleTint(agent.id)}">${escapeHTML(flowPalette.initial(agent.name))}</span><span class="fd-role-t"><b>${escapeHTML(agent.name)}</b><small>${escapeHTML(taskHint)}</small></span><button type="button" class="fd-btn ghost sm" id="openBoundAgent">编辑角色 prompt</button></div><div class="fd-stats"><div title="${escapeHTML(model)}"><b class="txt">${escapeHTML(model)}</b><small>模型</small></div><div><b>${arts.length}</b><small>产物</small></div><div><b>${gates.length}</b><small>门禁</small></div><div><b>${agent.loop?.enabled?`${agent.loop.maxIterations||1} 轮`:'单轮'}</b><small>Loop</small></div></div></div>`;
+    ${codeReviewField}
+    <div class="fd-role"><div class="fd-role-h"><span class="fd-tile" style="--tint:${flowPalette.roleTint(agent.id)}">${escapeHTML(flowPalette.initial(agent.name))}</span><span class="fd-role-t"><b>${escapeHTML(agent.name)}</b><small>${escapeHTML(taskHint)}</small></span><button type="button" class="fd-btn ghost sm" id="openBoundAgent">编辑角色 prompt</button></div><div class="fd-stats"><div title="${escapeHTML(model)}"><b class="txt">${escapeHTML(model)}</b><small>模型</small></div><div><b>${arts.length}</b><small>产物</small></div><div><b>${gates.length}</b><small>门禁</small></div><div><b>${isCR?'PR Loop':(agent.loop?.enabled?`${agent.loop.maxIterations||1} 轮`:'单轮')}</b><small>Loop</small></div></div></div>`;
 }
 function flowDrawerHead(n,kind,label){
   const agent=kind==='agent'?workflowAgent(n.agentId):null;
@@ -1084,7 +1104,8 @@ function renderProperties(){
     const gates=verifies?flowFold('gates','验收与门禁',`${effectiveNodeArtifacts(n,workflowAgent(n.agentId)).length} 产物 · ${gateCount} 门禁`,nodeGatePane(n),false):'';
     const wantReject=state.flowWantReject??(n.onFailure==='reject');
     const targets=state.workflow.nodes.filter(x=>x.id!==n.id).map(x=>`<option value="${escapeHTML(x.id)}" ${x.id===n.rejectTo?'selected':''}>${escapeHTML(x.name)}</option>`).join('');
-    const fail=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">失败后</span></div><div class="fd-sec-b"><div class="fd-seg fd-seg-full" role="radiogroup" aria-label="失败后"><button type="button" role="radio" data-fail="fail" class="${wantReject?'':'active'}" aria-checked="${!wantReject}">${flowPalette.icon('stop',13)}<span>停下来</span></button><button type="button" role="radio" data-fail="reject" class="${wantReject?'active':''}" aria-checked="${wantReject}">${flowPalette.icon('rotate',13)}<span>打回重做</span></button></div>${wantReject?`<div class="fd-field"><label>打回到</label><select id="rejectTarget" class="select"><option value="">请选择步骤</option>${targets}</select><p class="prop-hint">重置目标步骤及其下游后重跑。也可以从节点的「失败打回」出口直接拖线。</p></div>`:'<p class="prop-hint">重试用尽后标记失败；运行页可以人工通过该节点继续下游。</p>'}</div></section>`;
+    const failBody=n.reworkTargets?.length?`<p class="prop-hint">按问题选择返工节点</p><ul>${n.reworkTargets.map(id=>`<li>${escapeHTML(state.workflow.nodes.find(node=>node.id===id)?.name||id)}</li>`).join('')}</ul>`:`<div class="fd-seg fd-seg-full" role="radiogroup" aria-label="失败后"><button type="button" role="radio" data-fail="fail" class="${wantReject?'':'active'}" aria-checked="${!wantReject}">${flowPalette.icon('stop',13)}<span>停下来</span></button><button type="button" role="radio" data-fail="reject" class="${wantReject?'active':''}" aria-checked="${wantReject}">${flowPalette.icon('rotate',13)}<span>打回重做</span></button></div>${wantReject?`<div class="fd-field"><label>打回到</label><select id="rejectTarget" class="select"><option value="">请选择步骤</option>${targets}</select><p class="prop-hint">重置目标步骤及其下游后重跑。也可以从节点的「失败打回」出口直接拖线。</p></div>`:'<p class="prop-hint">重试用尽后标记失败；运行页可以人工通过该节点继续下游。</p>'}`;
+    const fail=`<section class="fd-sec"><div class="fd-sec-h"><span class="fd-sec-t">失败后</span></div><div class="fd-sec-b">${failBody}</div></section>`;
     const metric=n.type==='sop'?'<p class="prop-hint">子 SOP 容器不重复计入阶段耗时；请在子流程的实际执行节点上标注统计阶段。</p>':`<div class="fd-field"><label>效能统计阶段</label><select class="select" data-p="metricStage"><option value="" ${!n.metricStage?'selected':''}>未标注（旧流程兼容推断）</option><option value="clarification" ${n.metricStage==='clarification'?'selected':''}>需求澄清</option><option value="development" ${n.metricStage==='development'?'selected':''}>研发</option><option value="testing" ${n.metricStage==='testing'?'selected':''}>测试</option><option value="none" ${n.metricStage==='none'?'selected':''}>不计入阶段耗时</option></select><p class="prop-hint">保存后的新 Run 会冻结此标记；历史 Run 不会被新配置改写。</p></div>`;
     const adv=flowFold('adv','高级','重试 · 返工 · 统计',`<div class="fd-row2"><div class="fd-field"><label>单轮最多试几次</label><input class="input" type="number" min="1" max="9" data-p="maxAttempts" value="${n.maxAttempts||1}"></div><div class="fd-field"><label>最多返工几轮</label><input class="input" type="number" min="1" max="20" data-p="maxReworks" value="${n.maxReworks||3}"></div></div><div class="fd-field"><label>返工策略</label><select class="select" data-p="retryStrategy"><option value="targeted_fix" ${n.retryStrategy!=='full_redo'?'selected':''}>只修失败项</option><option value="full_redo" ${n.retryStrategy==='full_redo'?'selected':''}>整步重做</option></select></div>${n.type==='script'?`<label class="fd-check"><input type="checkbox" data-p="runOnWorkspaceRebuild" ${n.runOnWorkspaceRebuild?'checked':''}><span>工作区重建时先执行（脚本需可重复执行）</span></label>`:''}${metric}`,false);
     host.innerHTML=`${flowDrawerHead(n,kind,FLOW_NODE_TYPES[kind].label)}<div class="fd-db">${main}${gates}${fail}${adv}</div><div class="fd-df"><span class="fd-df-hint"><kbd>F2</kbd> 重命名 · <kbd>⌘D</kbd> 复制 · <kbd>Del</kbd> 删除 · <kbd>⌘Z</kbd> 撤销</span></div>`;
@@ -1102,6 +1123,13 @@ function renderProperties(){
 }
 function bindNodeProperties(host,n){
   bindNodeVerifiers(host,n);
+  const crToggle=host.querySelector('[data-code-review-mode]');
+  if(crToggle)crToggle.onchange=()=>{
+    flowHistory.record();
+    n.interactionMode=crToggle.checked?'code_review':'';
+    if(!crToggle.checked)delete n.fixExecutorId;
+    dirty();renderProperties();renderCanvas();
+  };
   host.querySelectorAll('[data-p]').forEach(el=>el.oninput=()=>{
     const key=el.dataset.p;
     if(key!=='sopWorkflowId')flowHistory.record({merge:`p:${n.id}:${key}`});

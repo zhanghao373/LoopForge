@@ -1,13 +1,22 @@
-function openRunModal(workflowId){
+function openRunModal(workflowId,issueDispatch=null){
   const personal=!!state.data?.capabilities?.personalExecutors,select=$('#runWorkflowChoice');
-  const workflows=runnableWorkflowOptions(workflowId).filter(w=>!personal||w.status==='published');
+  const workflows=(issueDispatch
+    ?(state.data.workflows||[]).filter(w=>w.id===workflowId&&(catalogGeneric(w)||w.shared||w.projectId===issueDispatch.issue.projectId))
+    :runnableWorkflowOptions(workflowId)).filter(w=>!personal||w.status==='published');
   if(workflowId&&!workflows.some(w=>w.id===workflowId))return toast('此 SOP 当前无法发起');
   select.innerHTML=workflows.map(w=>`<option value="${escapeHTML(w.id)}">${escapeHTML(w.name)}</option>`).join('')||'<option value="">暂无可运行 SOP</option>';
   const preferred=workflowId||currentProject()?.workflowId;
   if(workflows.some(w=>w.id===preferred))select.value=preferred;
   $('#confirmRun').disabled=!select.value;
+  select.disabled=!!issueDispatch;
+  const input=$('#runInput');
+  if(issueDispatch)input.value=[issueDispatch.issue.title,issueDispatch.issue.description].filter(Boolean).join('\n\n');
+  else if(launchIssue)input.value='';
+  $('#runInputHint').textContent=issueDispatch
+    ?'已带入需求标题和描述，可编辑本次运行的任务输入。'
+    :'输入本次 SOP 要处理的任务、范围和验收要求。';
   $('#runModal').classList.add('open');
-  openSOPLaunch(workflowId);
+  openSOPLaunch(workflowId,issueDispatch);
   setTimeout(()=>$('#runInput').focus(),0);
 }
 
@@ -156,10 +165,10 @@ function renderRunnersView(){
       :null;
     const discoveredCLIs=(r.runtimes||[]).filter(rt=>runnerCLILabels[rt.provider]&&(!allowed||allowed.has(rt.provider)));
     const cliRows=discoveredCLIs.map(rt=>{
-      const localAuth=['codex','claude-code','cursor'].includes(rt.provider);
-      const authMode=rt.authMode||(['codex','claude-code'].includes(rt.provider)?'local':'personal');
+      const localAuth=['codex','claude-code','cursor','agy'].includes(rt.provider);
+      const authMode=rt.authMode||(['codex','claude-code','agy'].includes(rt.provider)?'local':'personal');
       const minAuthVersion=state.minLocalAuthRunnerVersion;
-      const cursorNeedsUpgrade=rt.provider==='cursor'&&minAuthVersion&&!runnerVersionAtLeast(r.runnerVersion,minAuthVersion);
+      const localNeedsUpgrade=['cursor','agy'].includes(rt.provider)&&minAuthVersion&&!runnerVersionAtLeast(r.runnerVersion,minAuthVersion);
       const credentialReady=runnerPersonalCredentialConfigured(rt.provider);
       const personalLabel=credentialReady?'个人凭证':'个人凭证（未配置）';
       const credentialMissing=authMode==='personal'&&!credentialReady;
@@ -168,7 +177,7 @@ function renderRunnersView(){
         :!localAuth
           ?`<span class="runner-auth-fixed ${credentialMissing?'missing':''}">${personalLabel}</span>`
           :`<select class="runner-auth-select ${credentialMissing?'missing':''}" data-runner-auth="${escapeHTML(r.id)}|${escapeHTML(rt.provider)}" aria-label="${runnerCLILabels[rt.provider]} 认证来源"${credentialMissing?` title="到个人配置补充 ${runnerCLILabels[rt.provider]} API Key"`:''}>
-            <option value="local" ${authMode==='local'?'selected':''} ${cursorNeedsUpgrade?'disabled':''}>${cursorNeedsUpgrade?`本机登录（需升级至 ${escapeHTML(minAuthVersion)}）`:'本机登录'}</option>
+            <option value="local" ${authMode==='local'?'selected':''} ${localNeedsUpgrade?'disabled':''}>${localNeedsUpgrade?`本机登录（需升级至 ${escapeHTML(minAuthVersion)}）`:'本机登录'}</option>
             <option value="personal" ${authMode==='personal'?'selected':''}>${personalLabel}</option>
           </select>`;
       return `

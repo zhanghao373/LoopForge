@@ -352,3 +352,21 @@ test('child pause and cancellation polling refreshes motion without parent strea
     }
   }
 });
+test('local chart artifacts show an image and open the archived attempt on the runner', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const { document, router } = app;
+  router.post('/api/runs/chart-run/artifacts/chart-2/open-local', { ok:true });
+  await app.evaluate(`
+    state.data.capabilities={personalExecutors:true};
+    previewArtifact({
+      id:'chart-run',
+      executionContext:{executionMode:'runner'},
+      artifacts:[{id:'chart-2',name:'Latency',path:'latency.svg',mediaType:'image/svg+xml',attempt:2}]
+    }, 'chart-2');
+  `);
+  assert.equal(document.querySelector('#artifactPreview img')?.getAttribute('src'), '/api/runs/chart-run/artifacts/chart-2');
+  document.querySelector('[data-open-local-artifact]').click();
+  await settle();
+  assert.equal(router.calls.filter(call=>call.method==='POST'&&call.path.endsWith('/chart-2/open-local')).length, 1);
+});

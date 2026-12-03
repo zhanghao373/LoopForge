@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ transcript: [], generation: null }));
+const state = vi.hoisted(() => ({ transcript: [], generation: null, review: false }));
 const { apiMock, writeMock } = vi.hoisted(() => {
   const apiMock = vi.fn(async (path) => {
     if (path === "/api/auth/current")
@@ -13,7 +13,8 @@ const { apiMock, writeMock } = vi.hoisted(() => {
     if (path === "/api/assistant/sessions") return [];
     if (path.includes("/generation")) return structuredClone(state.generation);
     if (path.startsWith("/api/assistant/sessions/"))
-      return { id: "s1", title: "排队", projectId: "p1", model: "m1", messages: structuredClone(state.transcript) };
+      return { id: "s1", title: "排队", projectId: "p1", model: "m1", messages: structuredClone(state.transcript),
+        ...(state.review ? { reviewNodeId: "review", runId: "run-spec" } : {}) };
     return [];
   });
   const writeMock = vi.fn(async (path) => {
@@ -82,6 +83,7 @@ describe("sending while a reply runs", () => {
     localStorage.clear();
     history.replaceState({}, "", "/");
     state.transcript = [{ role: "user", content: "查失败节点" }];
+    state.review = false;
     state.generation = { id: "g-running", status: "running", events: [{ sequence: 1, data: { kind: "tool", tool: "runs_get" } }] };
     globalThis.EventSource = FakeEventSource;
   });
@@ -110,6 +112,57 @@ describe("sending while a reply runs", () => {
     expect(body.messages[1].unfinished).toBe("生成已停止");
     expect(body.messages[2].content).toBe("应该看 CI 而不是 lint");
     await waitFor(() => expect(result.current.queue).toHaveLength(0));
+    unmount();
+  });
+
+  test("sending in a review steers directly and sends normally once idle", async () => {
+    state.review = true;
+    const { result, unmount } = await openRunning();
+    expect(result.current.steerOnSend).toBe(true);
+    await act(async () => expect(await result.current.send({ text: "按新的审核意见继续" })).toBe(true));
+    expect(steerPosts()).toHaveLength(1);
+    expect(steerPosts()[0][0]).toContain("generationId=g-running");
+    expect(steerPosts()[0][1].content).toBe("按新的审核意见继续");
+    expect(result.current.steering?.text).toBe("按新的审核意见继续");
+    expect(result.current.queue).toHaveLength(0);
+    expect(generationPosts()).toHaveLength(0);
+    state.transcript = [
+      ...state.transcript, unfinished,
+      { role: "user", content: "按新的审核意见继续", trigger: "steer" },
+      { role: "assistant", content: "已处理" },
+    ];
+    await emit({ id: "g-follow", status: "completed", events: [] });
+    await waitFor(() => expect(result.current.session?.messages).toHaveLength(4));
+    expect(result.current.steerOnSend).toBe(false);
+    await act(async () => expect(await result.current.send({ text: "再核对一遍" })).toBe(true));
+    expect(steerPosts()).toHaveLength(1);
+    expect(generationPosts()[0][1].messages.at(-1).content).toBe("再核对一遍");
+    unmount();
+  });
+
+  test.each(["当前没有进行中的回复", "当前回复已收到引导，正在切换"])(
+    "keeps a review message queued if the resource no longer accepts a steer: %s",
+    async (conflict) => {
+      state.review = true;
+      const { result, unmount } = await openRunning();
+      writeMock.mockRejectedValueOnce(new Error(conflict));
+      await act(async () => expect(await result.current.send({ text: "请补充兼容约束" })).toBe(true));
+      expect(result.current.queue.map((item) => item.text)).toEqual(["请补充兼容约束"]);
+      await finish("completed");
+      await waitFor(() => expect(generationPosts()).toHaveLength(1));
+      expect(generationPosts()[0][1].messages.at(-1).content).toBe("请补充兼容约束");
+      unmount();
+    },
+  );
+
+  test("leaves a review message in the composer if steer fails", async () => {
+    state.review = true;
+    const { result, unmount } = await openRunning();
+    writeMock.mockRejectedValueOnce(new Error("无法保存审核消息"));
+    await act(async () => expect(await result.current.send({ text: "需要重试" })).toBe(false));
+    expect(result.current.error).toBe("无法保存审核消息");
+    expect(result.current.queue).toHaveLength(0);
+    expect(result.current.steering).toBe(null);
     unmount();
   });
 

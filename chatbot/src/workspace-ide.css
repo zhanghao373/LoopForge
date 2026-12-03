@@ -18,3 +18,31 @@
   border: 0;
   background: var(--surface, #fff);
 }
+
+.chat-shell.approval-review-layout:is(.chat-shell, .sidebar-hidden, .with-panel) {
+  grid-template-columns: var(--sidebar-track-width) minmax(280px, 1.25fr) minmax(0, 1fr);
+}
+.chat-shell.approval-review-layout > .approval-review-editor {
+  display: flex;
+  grid-area: 2 / 2 / 3 / 3;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+}
+.chat-shell.approval-review-layout:is(.chat-shell, .sidebar-hidden) > .conversation-main {
+  grid-area: 2 / 3 / 3 / 4;
+}
+.chat-shell.approval-review-layout > .artifact-panel,
+.chat-shell.approval-review-layout > .artifact-panel-sash {
+  display: none;
+}
+@media (max-width: 850px) {
+  .chat-shell.approval-review-layout:is(.chat-shell, .sidebar-hidden, .with-panel) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(150px, 42%) minmax(0, 1fr);
+  }
+  .chat-shell.approval-review-layout:is(.chat-shell, .sidebar-hidden) > .conversation-header { grid-column: 1; }
+  .chat-shell.approval-review-layout > .approval-review-editor { grid-area: 2 / 1; }
+  .chat-shell.approval-review-layout:is(.chat-shell, .sidebar-hidden) > .conversation-main { grid-area: 3 / 1; }
+}

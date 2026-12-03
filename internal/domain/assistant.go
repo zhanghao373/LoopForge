@@ -197,6 +197,7 @@ type AssistantSession struct {
 	Effort         string `json:"effort,omitempty"`
 	Executor       string `json:"executor,omitempty"`
 	RunID          string `json:"runId,omitempty"`
+	ReviewNodeID   string `json:"reviewNodeId,omitempty"`
 	// WorkspaceRunID is the one workspace Main Bot has bound to an ordinary
 	// conversation: one the conversation opened, or the SOP run of an issue.
 	// Unlike RunID it does not make the session a shared run conversation.

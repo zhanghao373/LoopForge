@@ -190,7 +190,7 @@ func (h *assistantHandlers) models(c *gin.Context) {
 			return
 		}
 		if !runtime.IsPersonalExecutor(raw) {
-			c.JSON(400, gin.H{"error": "请选择 Codex、Cursor 或 Claude Code"})
+			c.JSON(400, gin.H{"error": "请选择 Codex、Cursor、Antigravity 或 Claude Code"})
 			return
 		}
 		if raw == "claude-code" {
@@ -248,7 +248,7 @@ func (h *assistantHandlers) personalAssistantCatalog(c *gin.Context) assistantMo
 		user, _ = h.repo.User(current.ID)
 	}
 	catalog := assistantModelCatalog{PersonalExecutors: true, Default: "codex:default"}
-	engines := []string{"codex", "cursor", "claude-code"}
+	engines := []string{"codex", "cursor", "agy", "claude-code"}
 	for _, option := range assistantEngineOptions(user, false) {
 		if runtime.IsPersonalExecutor(option.ID) {
 			catalog.Engines = append(catalog.Engines, option)

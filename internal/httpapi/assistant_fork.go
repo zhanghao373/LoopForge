@@ -30,6 +30,10 @@ func (h *assistantHandlers) forkSession(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "原会话不存在"})
 		return
 	}
+	if source.ReviewNodeID != "" {
+		c.JSON(409, gin.H{"error": "请在本次审核会话继续修改"})
+		return
+	}
 	var body struct {
 		MessageIndex *int      `json:"messageIndex"`
 		Content      string    `json:"content"`

@@ -36,6 +36,8 @@ type WorkflowRequirement struct {
 	Setup  string `json:"setup,omitempty"` // settings (personal credentials) | mcp (MCP management)
 }
 
+const NodeInteractionCodeReview = "code_review"
+
 type WorkflowNode struct {
 	// TaskPrompt is what an approval node asks its approver to check
 	// (「需要确认什么」). Role nodes take their whole brief from the role's
@@ -49,6 +51,11 @@ type WorkflowNode struct {
 	Name         string   `json:"name"`
 	Type         string   `json:"type"`                  // agent, script, approval, sop
 	LaunchGroup  string   `json:"launchGroup,omitempty"` // frontend, backend, or shared (empty)
+	// InteractionMode turns an agent node into an interactive foreground loop
+	// ("code_review") where AI pre-review parks at waiting_approval for PR-style
+	// arguing and multi-round in-place fixes before finishing.
+	InteractionMode string `json:"interactionMode,omitempty"` // "", code_review
+	FixExecutorID   string `json:"fixExecutorId,omitempty"`   // optional default coder CLI for code_review rounds
 	// MetricStage explicitly assigns this node's execution time to a Loop phase.
 	// Empty means a legacy workflow without a classification; "none" opts out.
 	MetricStage string `json:"metricStage,omitempty"` // clarification, development, testing, none
@@ -68,6 +75,7 @@ type WorkflowNode struct {
 	ArtifactOutputs       []ArtifactContract `json:"artifactOutputs,omitempty"`
 	Verification          *NodeVerification  `json:"verification,omitempty"`
 	RejectTo              string             `json:"rejectTo,omitempty"`
+	ReworkTargets         []string           `json:"reworkTargets,omitempty"` // allowed upstream targets for an Agent rework decision
 	OnFailure             string             `json:"onFailure,omitempty"`     // fail, reject
 	RetryStrategy         string             `json:"retryStrategy,omitempty"` // targeted_fix, full_redo
 	CarryOver             []string           `json:"carryOver,omitempty"`
@@ -75,6 +83,10 @@ type WorkflowNode struct {
 	MaxReworks            int                `json:"maxReworks"`
 	Notifications         []NodeNotification `json:"notifications,omitempty"`
 	Position              Position           `json:"position"`
+}
+
+func (n WorkflowNode) IsCodeReview() bool {
+	return n.Type == "agent" && strings.EqualFold(strings.TrimSpace(n.InteractionMode), NodeInteractionCodeReview)
 }
 
 // ValidateWorkflowMetricStages prevents silently dropping a mistyped stage.

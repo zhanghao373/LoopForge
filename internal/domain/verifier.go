@@ -65,8 +65,10 @@ func (v VerifierDefinition) Validate() error {
 		}
 	}
 	if review := v.Review; review != nil {
-		if review.ExecutorID != "codex" && review.ExecutorID != "claude-code" {
-			return fmt.Errorf("模型评审请选择 Codex 或 Claude Code")
+		switch review.ExecutorID {
+		case "codex", "cursor", "claude-code", "agy":
+		default:
+			return fmt.Errorf("模型评审请选择 Codex、Cursor、Antigravity 或 Claude Code")
 		}
 		if strings.TrimSpace(review.Model) == "" || len(review.Model) > 256 || strings.ContainsAny(review.Model, "\r\n\x00") {
 			return fmt.Errorf("请输入有效的评审模型 ID")

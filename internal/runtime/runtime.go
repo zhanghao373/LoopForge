@@ -70,11 +70,12 @@ type ProviderCredential struct {
 }
 
 type InvocationOptions struct {
-	RunID           string
-	NodeID          string
-	ResumeSessionID string
-	GateResultPath  string
-	Repositories    []domain.RepositoryContext
+	RunID             string
+	NodeID            string
+	ResumeSessionID   string
+	GateResultPath    string
+	ReadOnlyWorkspace bool
+	Repositories      []domain.RepositoryContext
 	// BrowserMCP is resolved on the executing host, never sent to a runner.
 	BrowserMCP *domain.MCPServerDefinition `json:"-"`
 }

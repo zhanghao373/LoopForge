@@ -1,14 +1,63 @@
 package runtime
 
 import (
-	"agentflow/internal/domain"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"agentflow/internal/domain"
 )
+
+func SafeApprovalArtifactPath(rel string) bool {
+	if !domain.SafeWorkspaceRelPath(rel) || strings.ContainsRune(rel, 0) {
+		return false
+	}
+	for _, part := range strings.Split(strings.ToLower(rel), "/") {
+		if strings.HasPrefix(part, ".") || part == "id_rsa" || part == "id_ed25519" {
+			return false
+		}
+	}
+	return true
+}
+
+// ReadApprovalReviewFile reads a selected output without following symlinks.
+func ReadApprovalReviewFile(root, rel string) (string, error) {
+	if !SafeApprovalArtifactPath(rel) {
+		return "", fmt.Errorf("invalid review artifact path")
+	}
+	base, err := os.OpenRoot(root)
+	if err != nil {
+		return "", err
+	}
+	defer base.Close()
+	return readApprovalReviewFile(base, filepath.FromSlash(rel))
+}
+
+func readApprovalReviewFile(base *os.Root, rel string) (string, error) {
+	for current := rel; current != "."; current = filepath.Dir(current) {
+		info, err := base.Lstat(current)
+		if err != nil {
+			return "", err
+		}
+		if current == rel && !info.Mode().IsRegular() || current != rel && !info.IsDir() {
+			return "", fmt.Errorf("invalid review artifact file")
+		}
+	}
+	file, err := base.Open(rel)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	if err == nil && (len(content) > 1<<20 || !utf8.Valid(content) || strings.ContainsRune(string(content), 0)) {
+		return "", fmt.Errorf("review artifact exceeds the text file limit")
+	}
+	return string(content), err
+}
 
 // RestoreMissingWorkspaceArtifacts publishes complete archived files atomically.
 // Link is create-only: concurrent Agent writes, files, directories and symlinks

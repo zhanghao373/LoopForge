@@ -917,13 +917,16 @@ async function boot(){
   if(isGuest&&state.authRequired){location.replace('/login.html');return}
   renderUserBadge();
 
-  const view=restoredView();
+  let view=restoredView();
   const shell = await api('/api/bootstrap', {silent: view==='runs'});
   state.data = Object.assign(state.data, shell);
   if (shell.capabilities?.personalExecutors) {
     $$('[data-add="preview"], [data-dtab="clarify"], [data-view="bots"]').forEach(el=>el.hidden=true);
     const hint=$('#scheduleModelHint');
     if(hint)hint.textContent='到点使用保存人在所选 CLI 上配置的 Key 执行。';
+    if (!location.hash && !localStorage.getItem('agentflow.activeView') && !urlParams.has('chatSession') && !urlParams.has('chatIssue')) {
+      view = 'collaboration';
+    }
   }
   const agentChatEntry = $('[data-agent-chat-entry]');
   if (agentChatEntry) agentChatEntry.hidden = shell.capabilities?.agentChat !== true;
@@ -967,9 +970,10 @@ async function boot(){
   if(view==='projects')syncProjectAdminRouteState();
   renderAll();
   switchView(view);
-  restoreLinearMCPReturn();
   settleBootLoader();
   if(!['approvals','issues','runs','sops'].includes(state.currentView))preloadApprovalBadge();
+  restoreLinearMCPReturn();
+  if(state.currentView!=='approvals'&&typeof preloadAttentionExtras==='function')preloadAttentionExtras();
   restoreRequirementComposer();
 }
 const BOOT_LOADER_CHAT_TIMEOUT_MS=8000;
@@ -1516,6 +1520,16 @@ function openIssueInChat(issue){
   postPendingChatIssueMention($('#chatNextFrame'));
   switchView('collaboration');
 }
+function openApprovalReviewInChat(sessionId){
+  const url=new URL(location.href);
+  url.searchParams.delete('chatIssue');
+  url.searchParams.set('chatSession',sessionId);
+  url.hash='#/collaboration/'+encodeURIComponent(sessionId);
+  history.pushState({},'',url);
+  const frame=$('#chatNextFrame');
+  if(frame){frame.dataset.src='';nativeChatReady=false}
+  switchView('collaboration');
+}
 // A project created, deleted or restored from the chat must reach the project
 // switcher without a page refresh.
 function reloadShellProjects(){
@@ -1544,6 +1558,23 @@ function mountNativeChat(){
         url.searchParams.delete('chatIssue');
         if(activeViewName()==='collaboration')url.hash=id?'#/collaboration/'+encodeURIComponent(id):'#/collaboration';
         history.replaceState({},'',url);
+      }
+      if(message.type==='agentflow-open-code-review'){
+        if(typeof message.runId==='string'&&typeof message.nodeId==='string'&&typeof openCodeReviewWorkbench==='function'){
+          openCodeReviewWorkbench(message.runId,message.nodeId);
+        }
+        return;
+      }
+      if(message.type==='agentflow-return-to-approval'&&activeViewName()==='collaboration'){
+        const url=new URL(location.href);
+        if(message.sessionId!==url.searchParams.get('chatSession')||typeof message.runId!=='string'||typeof message.nodeId!=='string')return;
+        state.approvalReturn=approvalKey(message.runId,message.nodeId);
+        url.searchParams.delete('chatSession');
+        url.hash='#/approvals';
+        history.replaceState({},'',url);
+        // The next visit to the workbench should follow the outer URL.
+        frame.dataset.src='';nativeChatReady=false;
+        switchView('approvals');
       }
       if(message.type==='agentflow-chat-project'){
         const projectId=typeof message.projectId==='string'?message.projectId:'';
@@ -1798,7 +1829,7 @@ function setPlatformRailExpanded(expanded){
   const text=button.querySelector('.rail-label');
   if(text)text.textContent=label;
 }
-function viewTitles(){return {management:'设置',collaboration:'AI 工作台',issues:'需求列表',aiSchedules:'定时任务',bots:'通道管理',assistant:'AI 助手',runs:'运行记录',approvals:'待我确认',sops:'流程模板',flow:'流程设计',agents:'角色定义',mcp:'能力资产',rules:'能力资产',skills:'能力资产',verifiers:'能力资产',dockerfiles:'环境资产',environments:'环境资产',sandboxes:'环境资产',observability:'统计',projects:'项目配置',platform:'平台管理',runners:'执行机器',settings:'个人配置',access:'访问密钥',guide:'访问密钥'}}
+function viewTitles(){return {management:'设置',collaboration:'对话工作台',issues:'需求列表',aiSchedules:'定时任务',bots:'通道管理',assistant:'AI 助手',runs:'运行记录',approvals:'注意力中心',sops:'流程模板',flow:'流程设计',agents:'角色定义',mcp:'能力资产',rules:'能力资产',skills:'能力资产',verifiers:'能力资产',dockerfiles:'环境资产',environments:'环境资产',sandboxes:'环境资产',observability:'统计',projects:'项目配置',platform:'平台管理',runners:'执行机器',settings:'个人配置',access:'访问密钥',guide:'访问密钥'}}
 // 设置侧栏只列一级入口；被合并进同一页的子视图（能力资产、环境资产的类型 Tab，
 // 从流程模板打开的流程设计）按 data-nav-match 高亮它们所属的入口。
 function settingsNavMatches(btn,name){return btn.dataset.view===name||String(btn.dataset.navMatch||'').split(/\s+/).includes(name)}

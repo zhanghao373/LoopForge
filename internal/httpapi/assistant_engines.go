@@ -228,15 +228,13 @@ func assistantLegacyExecutor(candidates ...string) string {
 	return ""
 }
 
-// assistantEngineSwitchRefusal keeps a conversation on one CLI. Its native
-// session holds tool calls and reasoning that no other CLI can resume, so a
-// switch would silently drop them; a new conversation is the only way.
+// assistantEngineSwitchRefusal previously blocked switching CLIs mid-session.
+// Conversations now support seamless cross-CLI handoff and review: switching
+// engines starts a fresh native CLI session seeded with the full transcript
+// and bound workspace state.
 func assistantEngineSwitchRefusal(locked, model string) string {
-	engine, _ := assistantModelEngine(model)
-	if locked == "" || locked == engine {
-		return ""
-	}
-	return fmt.Sprintf("这个对话由 %s 回复，不能中途切换 CLI；请新建对话后使用 %s", assistantEngineLabel(locked), assistantEngineLabel(engine))
+	_, _ = locked, model
+	return ""
 }
 
 func assistantEngineMissingKey(engine string) string {
@@ -255,7 +253,7 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 		}
 	}
 	if runtime.PersonalExecutorsOnly() && !runtime.IsPersonalExecutor(engine) {
-		return stored, "", "请选择 Codex、Cursor 或 Claude Code"
+		return stored, "", "请选择 Codex、Cursor、Antigravity 或 Claude Code"
 	}
 	if engine != assistantEngineCodeBuddy {
 		if key, _ := assistantEngineCredential(stored, engine); !localLogin && key == "" {

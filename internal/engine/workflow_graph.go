@@ -156,6 +156,9 @@ func validate(wf domain.WorkflowDefinition) error {
 	if err := domain.ValidateWorkflowPreparation(wf); err != nil {
 		return err
 	}
+	if err := wf.ValidateReworkTargets(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(wf.SandboxProfileID) == "" {
 		return fmt.Errorf("workflow sandbox profile is required")
 	}
@@ -188,7 +191,7 @@ func validate(wf domain.WorkflowDefinition) error {
 // workflowID guards sop nodes against referencing their own workflow.
 func validateNode(workflowID string, n domain.WorkflowNode) error {
 	switch n.Type {
-	case "agent", "approval":
+	case "agent", "approval", domain.LocalBranchDeliveryNode:
 	case "sop":
 		if strings.TrimSpace(n.SOPWorkflowID) == "" {
 			return fmt.Errorf("node %s sopWorkflowId is required", n.ID)

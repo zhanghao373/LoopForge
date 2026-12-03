@@ -113,12 +113,33 @@ export default function ChangesPanel({ changes }) {
   const [patches, setPatches] = useState({});
   const [loadingPath, setLoadingPath] = useState("");
   const [error, setError] = useState("");
+  const [delivering, setDelivering] = useState(false);
+  const [deliveryResult, setDeliveryResult] = useState("");
+  const [deliveryError, setDeliveryError] = useState("");
   const inflight = useRef(new Set());
   const files = changes?.files || NO_FILES;
   const selected = files.find((file) => file.path === selectedPath) || null;
   const loadFile = changes?.loadFile;
   // The run records its own branches; the workspace payload only carries names.
   const repository = changes?.repositories?.[0] || null;
+  const localSourcePath = changes?.localSourcePath || "";
+  const localBranchName = changes?.localBranchName || "";
+
+  async function handleDeliverLocalBranch() {
+    if (!changes?.deliverLocalBranch || delivering) return;
+    setDelivering(true);
+    setDeliveryError("");
+    setDeliveryResult("");
+    try {
+      const res = await changes.deliverLocalBranch(localBranchName);
+      setDeliveryResult(`已写回原仓库分支 ${res?.branch || localBranchName}`);
+      changes.refresh?.();
+    } catch (reason) {
+      setDeliveryError(reason.message || "写回本地分支失败");
+    } finally {
+      setDelivering(false);
+    }
+  }
 
   useEffect(() => {
     if (selectedPath && !selected) setSelectedPath("");
@@ -161,6 +182,34 @@ export default function ChangesPanel({ changes }) {
       </IconButton>
     </div>
   );
+  const localWorktreeBar = localSourcePath ? (
+    <div className="changes-local-worktree">
+      <div className="changes-local-meta" title={localSourcePath}>
+        <HarnessIcon name="git" size={13} />
+        <span className="changes-local-source">
+          隔离副本 ← <strong>{localSourcePath.split("/").filter(Boolean).pop() || localSourcePath}</strong>
+        </span>
+        {localBranchName ? <code>{localBranchName}</code> : null}
+      </div>
+      <div className="changes-local-actions">
+        <button
+          type="button"
+          className="changes-deliver-btn"
+          disabled={delivering || status !== "ready"}
+          onClick={handleDeliverLocalBranch}
+          title="将当前隔离工作区的代码变更原子提交到原本机 Git 仓库的独立分支（不改动原工作目录文件）"
+        >
+          {delivering ? "正在写回…" : "写回本地分支"}
+        </button>
+      </div>
+      {deliveryResult ? (
+        <p className="changes-local-feedback is-ok" role="status">{deliveryResult}</p>
+      ) : null}
+      {deliveryError ? (
+        <p className="changes-local-feedback is-error" role="alert">{deliveryError}</p>
+      ) : null}
+    </div>
+  ) : null;
 
   if (selected) {
     const patch = selected.patch || patches[selected.path] || null;
@@ -230,6 +279,7 @@ export default function ChangesPanel({ changes }) {
   return (
     <div className="changes-panel">
       {toolbar}
+      {localWorktreeBar}
       {changes?.warning ? (
         <p className="changes-note is-error" role="alert">
           {changes.warning}

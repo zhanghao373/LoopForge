@@ -95,3 +95,39 @@ func TestLinearRejectsPartialGraphQLResponse(t *testing.T) {
 		t.Fatalf("projects=%+v, err=%v", projects, err)
 	}
 }
+
+func TestLinearAPIAssigneeFilters(t *testing.T) {
+	for _, tc := range []struct {
+		assignee string
+		filter   string
+		viewer   bool
+	}{
+		{"me", `{"assignee":{"id":{"eq":"viewer-id"}}}`, true},
+		{"null", `{"assignee":{"null":true}}`, false},
+	} {
+		t.Run(tc.assignee, func(t *testing.T) {
+			client := NewLinearClient()
+			viewerCalled := false
+			client.http.Transport = linearRoundTrip(func(req *http.Request) (*http.Response, error) {
+				var payload struct {
+					Query     string
+					Variables map[string]json.RawMessage
+				}
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				body := `{"data":{"project":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}`
+				if strings.HasPrefix(payload.Query, "query ImportViewer") {
+					viewerCalled = true
+					body = `{"data":{"viewer":{"id":"viewer-id"}}}`
+				} else if string(payload.Variables["filter"]) != tc.filter {
+					t.Fatalf("filter = %s, want %s", payload.Variables["filter"], tc.filter)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			if _, _, err := client.Issues(context.Background(), "placeholder", "p1", LinearIssueFilter{Assignee: tc.assignee}, true); err != nil || viewerCalled != tc.viewer {
+				t.Fatalf("viewer call = %v, want %v; error = %v", viewerCalled, tc.viewer, err)
+			}
+		})
+	}
+}

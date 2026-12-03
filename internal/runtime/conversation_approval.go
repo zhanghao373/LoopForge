@@ -26,6 +26,9 @@ const (
 // scripts contain no credentials; their private gateway capability is supplied
 // in the process environment and forwarded through the runner's control link.
 func InstallConversationApproval(root, provider string, command CommandSpec) (CommandSpec, error) {
+	if provider == AgentCLICursor && command.AgentCLI.ReviewOnly {
+		return command, InstallCursorReviewGuard(root)
+	}
 	hook := filepath.Join(root, "native-approval.py")
 	if err := os.WriteFile(hook, []byte(conversationApprovalPython), 0600); err != nil {
 		return command, err
@@ -95,8 +98,7 @@ func InstallConversationApproval(root, provider string, command CommandSpec) (Co
 		}
 	case AgentCLICursor:
 		// Cursor's preToolUse hook covers native reads, edits and shell alike.
-		data, _ := json.Marshal(map[string]any{"version": 1, "hooks": map[string]any{"preToolUse": []any{map[string]any{"command": launch + " cursor", "timeout": conversationApprovalHookWatchdog, "failClosed": true}}}})
-		if err := writeAgentCLIFile(home, ".cursor/hooks.json", data); err != nil {
+		if err := writeCursorToolHook(home, launch+" cursor", conversationApprovalHookWatchdog); err != nil {
 			return command, err
 		}
 	case AgentCLIAntigravity:
@@ -121,6 +123,18 @@ func InstallConversationApproval(root, provider string, command CommandSpec) (Co
 		return command, fmt.Errorf("CLI %s 缺少原生审批适配", provider)
 	}
 	return command, nil
+}
+
+func InstallCursorReviewGuard(root string) error {
+	response := `{"permission":"deny","agent_message":"Verifier 只使用传入的验收证据。"}`
+	return writeCursorToolHook(AgentCLIHome{Base: root, Rel: "home"}, "printf '%s\\n' "+shellSingleQuote(response), 5)
+}
+
+func writeCursorToolHook(home AgentCLIHome, command string, timeout int) error {
+	data, _ := json.Marshal(map[string]any{"version": 1, "hooks": map[string]any{
+		"preToolUse": []any{map[string]any{"command": command, "timeout": timeout, "failClosed": true}},
+	}})
+	return writeAgentCLIFile(home, ".cursor/hooks.json", data)
 }
 
 func conversationReplaceFlag(argv []string, name, value string) []string {

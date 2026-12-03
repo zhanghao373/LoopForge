@@ -40,6 +40,7 @@ type runnerWorkspaceChange struct {
 	Repository string `json:"repository,omitempty"`
 	Index      string `json:"index"`
 	Worktree   string `json:"worktree"`
+	Revision   string `json:"revision,omitempty"`
 }
 
 type runnerWorkspaceSearchResult struct {
@@ -120,10 +121,21 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 		if err != nil {
 			return domain.RunnerWorkspaceResponse{Status: 400, Error: err.Error()}
 		}
+		if request.LocalBranchDelivery {
+			if _, err := localBranchSources(ctx, paths); err != nil {
+				return runnerWorkspaceError(err)
+			}
+		}
 		return runnerWorkspacePayload(paths)
 	}
 	if request.Operation == domain.RunnerWorkspaceOperationLocalSources {
 		return d.readLocalSources(request.Path)
+	}
+	if request.Operation == domain.RunnerWorkspaceOperationLocalSOPDocuments {
+		return d.localSOPDocuments(request.RunID, request.LocalSOPDocuments)
+	}
+	if request.Operation == domain.RunnerWorkspaceOperationOpenArtifact {
+		return d.openLocalArtifact(ctx, request.LocalArtifact)
 	}
 	if request.Operation == "conversation_process" {
 		return d.conversationProcess(ctx, request)
@@ -201,7 +213,41 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 	// gate exclusively and must still exclude the edit.
 	concurrentEdit := request.ConcurrentEdit && !liveWorkspace
 	workspaceWrite := liveWorkspace || concurrentEdit
+	isolated := isIsolatedLocalSourceWorkspace(root)
+	repositories := request.Repositories
+	if isolated {
+		repositories = sourceWorkspaceRepositories(request.LocalSourceDirectories)
+	}
 	switch request.Operation {
+	case domain.RunnerWorkspaceOperationDeliverLocalBranch:
+		gate := d.requestGate(request)
+		if !gate.TryRLock() {
+			return workspaceBusyResponse("workspace is still in use")
+		}
+		defer gate.RUnlock()
+		return d.deliverWorkspaceLocalBranch(ctx, root, request)
+	case domain.RunnerWorkspaceOperationArchiveReviewDrafts:
+		if request.RunStatus != "waiting" || request.WorkspaceRunID != "" && request.WorkspaceRunID != request.RunID {
+			return domain.RunnerWorkspaceResponse{Status: 409, Error: "review workspace is not ready to archive"}
+		}
+		gate := d.requestGate(request)
+		if !gate.TryLock() {
+			return workspaceBusyResponse("workspace is still in use")
+		}
+		defer gate.Unlock()
+		if err := runtime.ArchiveApprovalDrafts(d.cfg.DefaultWorkspaceRoot, root, request.Path); err != nil {
+			return runnerWorkspaceError(err)
+		}
+		return runnerWorkspacePayload(map[string]bool{"archived": true})
+	case domain.RunnerWorkspaceOperationReadReviewDraft:
+		if request.RunStatus != "waiting" || request.WorkspaceRunID != "" && request.WorkspaceRunID != request.RunID {
+			return domain.RunnerWorkspaceResponse{Status: 409, Error: "review workspace is not ready"}
+		}
+		content, err := runtime.ReadLegacyApprovalDraft(d.cfg.DefaultWorkspaceRoot, root, request.Path)
+		if err != nil {
+			return runnerWorkspaceError(err)
+		}
+		return runnerWorkspacePayload(map[string]string{"content": content, "sha256": runtime.WorkspaceContentSHA(content)})
 	case domain.RunnerWorkspaceOperationArtifacts:
 		if concurrentEdit {
 			gate := d.requestGate(request)
@@ -289,10 +335,20 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 		}
 		return runnerWorkspacePayload(map[string]any{"sha256": sha})
 	case domain.RunnerWorkspaceOperationInfo:
-		changes, warning := runnerCollectWorkspaceChanges(ctx, root, request.Repositories)
-		payload := map[string]any{
-			"available": true, "readOnly": true, "runStatus": request.RunStatus,
-			"changes": changes, "repositories": runnerCollectWorkspaceGitRepositories(root, request.Repositories), "warning": warning,
+		base, baseErr := runnerWorkspaceSnapshotBase(ctx, root)
+		if baseErr != nil {
+			return runnerWorkspaceError(baseErr)
+		}
+		payload := map[string]any{"available": true, "readOnly": true, "runStatus": request.RunStatus}
+		if isolated {
+			payload["changes"], payload["repositories"], payload["warning"] = runnerCollectIsolatedSourceChanges(ctx, root, repositories)
+			payload["localSnapshot"], payload["isolatedLocalSources"] = true, true
+		} else if base != "" {
+			payload["changes"], payload["repositories"], payload["warning"] = runnerCollectSnapshotChanges(ctx, root, base, request.LocalSourceDirectories)
+			payload["localSnapshot"] = true
+		} else {
+			payload["changes"], payload["warning"] = runnerCollectWorkspaceChanges(ctx, root, request.Repositories)
+			payload["repositories"] = runnerCollectWorkspaceGitRepositories(root, request.Repositories)
 		}
 		return runnerWorkspacePayload(payload)
 	case domain.RunnerWorkspaceOperationCheckouts:
@@ -304,11 +360,18 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 		}
 		return runnerWorkspacePayload(map[string]any{"entries": entries, "truncated": truncated})
 	case domain.RunnerWorkspaceOperationFile:
+		if request.Ref == "" && strings.HasPrefix(request.Path, "review-artifacts/") {
+			content, err := runtime.ReadApprovalReviewFile(root, request.Path)
+			if err != nil {
+				return runnerWorkspaceError(err)
+			}
+			return runnerWorkspacePayload(map[string]any{"path": request.Path, "content": content, "size": len(content), "sha256": runtime.WorkspaceContentSHA(content)})
+		}
 		if strings.TrimSpace(request.Path) == "" {
 			return domain.RunnerWorkspaceResponse{Error: "path is required", Status: http.StatusBadRequest}
 		}
 		if strings.TrimSpace(request.Ref) != "" {
-			content, size, readErr := runnerReadWorkspaceGitBlob(ctx, root, request.Repositories, request.Path, request.Ref)
+			content, size, readErr := runnerReadWorkspaceGitBlob(ctx, root, repositories, request.Path, request.Ref)
 			if readErr != nil {
 				return runnerWorkspaceError(readErr)
 			}
@@ -320,31 +383,55 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 		}
 		return runnerWorkspacePayload(map[string]any{"path": filepath.ToSlash(request.Path), "content": content, "size": size, "sha256": runtime.WorkspaceContentSHA(content)})
 	case domain.RunnerWorkspaceOperationLog:
-		log, readErr := runnerCollectWorkspaceLog(ctx, root, request.Repositories, request.Path)
+		log, readErr := runnerCollectWorkspaceLog(ctx, root, repositories, request.Path)
 		if readErr != nil {
 			return runnerWorkspaceError(readErr)
 		}
 		return runnerWorkspacePayload(log)
 	case domain.RunnerWorkspaceOperationCommit:
-		files, readErr := runnerCollectWorkspaceCommitFiles(ctx, root, request.Repositories, request.Path, request.Ref)
+		files, readErr := runnerCollectWorkspaceCommitFiles(ctx, root, repositories, request.Path, request.Ref)
 		if readErr != nil {
 			return runnerWorkspaceError(readErr)
 		}
 		return runnerWorkspacePayload(map[string]any{"id": strings.TrimSpace(request.Ref), "files": files})
 	case domain.RunnerWorkspaceOperationDiff:
-		diff, truncated, readErr := runnerReadWorkspaceDiff(ctx, root, request.Repositories, request.Path)
+		base, baseErr := runnerWorkspaceSnapshotBase(ctx, root)
+		if baseErr != nil {
+			return runnerWorkspaceError(baseErr)
+		}
+		var diff string
+		var truncated bool
+		var readErr error
+		if isolated {
+			if strings.TrimSpace(request.Path) == "" {
+				diff, truncated, readErr = runnerReadIsolatedSourceDiff(ctx, root, repositories)
+				if readErr != nil {
+					return runnerWorkspaceError(readErr)
+				}
+				return runnerWorkspacePayload(map[string]any{"diff": diff, "truncated": truncated})
+			}
+			repository := isolatedSourceForFile(repositories, request.Path)
+			base, baseErr = requiredWorkspaceSnapshotBase(ctx, filepath.Join(root, filepath.FromSlash(repository.WorkspaceDir)))
+			if baseErr != nil {
+				return runnerWorkspaceError(baseErr)
+			}
+			repositories = []domain.RepositoryContext{repository}
+		} else if base != "" {
+			repositories = nil // Legacy local copies share the root snapshot tree.
+		}
+		diff, truncated, readErr = runnerReadWorkspaceDiff(ctx, root, repositories, request.Path, base)
 		if readErr != nil {
 			return runnerWorkspaceError(readErr)
 		}
 		if strings.TrimSpace(request.Path) == "" {
 			return runnerWorkspacePayload(map[string]any{"diff": diff, "truncated": truncated})
 		}
-		original, originalTruncated, readErr := runnerReadWorkspaceBaseFile(ctx, root, request.Repositories, request.Path)
+		original, originalTruncated, readErr := runnerReadWorkspaceBaseFile(ctx, root, repositories, request.Path, base)
 		if readErr != nil {
 			return runnerWorkspaceError(readErr)
 		}
 		modified, _, readErr := runnerReadWorkspaceFile(root, request.Path)
-		if readErr != nil {
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return runnerWorkspaceError(readErr)
 		}
 		return runnerWorkspacePayload(map[string]any{"diff": diff, "original": original, "modified": modified, "truncated": truncated || originalTruncated})
@@ -357,6 +444,23 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 			return runnerWorkspaceError(readErr)
 		}
 		return runnerWorkspacePayload(map[string]any{"results": results, "truncated": truncated})
+	case domain.RunnerWorkspaceOperationSnapshotTrees:
+		baseTrees, headTrees, snapErr := runnerSnapshotWorkspaceTrees(ctx, root, isolated, repositories)
+		if snapErr != nil {
+			return runnerWorkspaceError(snapErr)
+		}
+		return runnerWorkspacePayload(map[string]any{"baseTrees": baseTrees, "trees": headTrees})
+	case domain.RunnerWorkspaceOperationTreeDiff:
+		diff, truncated, diffErr := runnerDiffWorkspaceTrees(ctx, root, isolated, repositories, request.BeforeTrees, request.AfterTrees, request.Path)
+		if diffErr != nil {
+			return runnerWorkspaceError(diffErr)
+		}
+		return runnerWorkspacePayload(map[string]any{"diff": diff, "truncated": truncated})
+	case domain.RunnerWorkspaceOperationRestoreTrees:
+		if restoreErr := runnerRestoreWorkspaceTrees(ctx, root, isolated, repositories, request.BeforeTrees); restoreErr != nil {
+			return runnerWorkspaceError(restoreErr)
+		}
+		return runnerWorkspacePayload(map[string]any{"ok": true})
 	default:
 		return domain.RunnerWorkspaceResponse{Error: "unsupported workspace operation", Status: http.StatusBadRequest}
 	}
@@ -740,9 +844,17 @@ func runnerListUntrackedWorkspaceFiles(ctx context.Context, root string) ([][]by
 func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string, base ...string) (string, bool, error) {
 	raw = strings.TrimSpace(raw)
 	if raw != "" {
-		if _, _, err := runnerResolveWorkspacePath(root, raw, false); err != nil {
+		_, rel, err := runnerResolveWorkspacePath(root, raw, false)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false, err
 		}
+		if err != nil {
+			rel, err = runnerWorkspaceLogicalPath(raw)
+			if err != nil {
+				return "", false, err
+			}
+		}
+		raw = rel
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -761,7 +873,11 @@ func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []do
 		}
 		// Browsing must never take .git/index.lock: a concurrent preparation
 		// or commit would otherwise fail with "index.lock: File exists".
-		args := []string{"--no-optional-locks", "-C", repository.path, "diff", "--no-ext-diff", "--no-color", "HEAD", "--"}
+		args := []string{"--no-optional-locks", "--literal-pathspecs", "-C", repository.path, "diff", "--no-ext-diff", "--no-color"}
+		if repository.label != "" && runnerWorkspaceDiffRef(base) != "HEAD" {
+			args = append(args, "--src-prefix=a/"+repository.label+"/", "--dst-prefix=b/"+repository.label+"/")
+		}
+		args = append(args, runnerWorkspaceDiffRef(base), "--")
 		if rel != "" {
 			args = append(args, filepath.FromSlash(rel))
 		}
@@ -777,8 +893,15 @@ func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []do
 	return combined.String(), false, nil
 }
 
-func runnerReadWorkspaceBaseFile(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string) (string, bool, error) {
-	_, workspaceRel, err := runnerResolveWorkspacePath(root, raw, false)
+func runnerWorkspaceDiffRef(base []string) string {
+	if len(base) == 0 || base[0] == "" {
+		return "HEAD"
+	}
+	return base[0]
+}
+
+func runnerReadWorkspaceBaseFile(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string, base ...string) (string, bool, error) {
+	workspaceRel, err := runnerWorkspaceLogicalPath(raw)
 	if err != nil {
 		return "", false, err
 	}
@@ -796,12 +919,12 @@ func runnerReadWorkspaceBaseFile(ctx context.Context, root string, repositories 
 		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
 			continue
 		}
-		// The base is HEAD's blob. A path HEAD never had (untracked, or
-		// registered with `git add -N` by a node) has an empty base.
-		if err := exec.CommandContext(ctx, "git", "-C", repository.path, "cat-file", "-e", "HEAD:"+filepath.ToSlash(rel)).Run(); err != nil {
+		// A path the baseline never had has an empty base.
+		object := runnerWorkspaceDiffRef(base) + ":" + filepath.ToSlash(rel)
+		if err := exec.CommandContext(ctx, "git", "-C", repository.path, "cat-file", "-e", object).Run(); err != nil {
 			return "", false, nil
 		}
-		out, err := exec.CommandContext(ctx, "git", "-C", repository.path, "show", "HEAD:"+filepath.ToSlash(rel)).Output()
+		out, err := exec.CommandContext(ctx, "git", "-C", repository.path, "show", object).Output()
 		if err != nil {
 			return "", false, fmt.Errorf("read base file: %w", err)
 		}

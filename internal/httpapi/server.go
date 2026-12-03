@@ -80,9 +80,10 @@ type Server struct {
 	market          *marketHandlers   // mcp_market.go
 	skillhub        *skillhubHandlers // skillhub_market.go
 	issues          *issuesHandlers   // issues.go（依赖 tasks/stream）
-	tasks           *tasksHandlers    // tasks.go
-	runs            *runsHandlers     // runs.go
-	previews        *previewsHandlers // run_preview.go
+	tasks           *tasksHandlers      // tasks.go
+	runs            *runsHandlers       // runs.go
+	codeReviews     *codeReviewHandlers // code_reviews.go
+	previews        *previewsHandlers   // run_preview.go
 	browser         *browserHandlers  // browser.go
 	stream          *streamHandlers   // stream.go
 	runners         *runnersHandlers  // runners.go
@@ -149,6 +150,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	e.WorkspaceCheckpointTransport = func(ctx context.Context, run domain.Run, request domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
 		return runnerControls.requestWorkspace(ctx, e.RunExecutionRunner(run), request)
 	}
+	runs := &runsHandlers{deps: d, runnerControls: runnerControls, evalJobs: newRunEvalHub()}
 	api := &Server{
 		deps:            d,
 		notifications:   &notificationHandlers{deps: d, service: notifications},
@@ -163,9 +165,10 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		mcp:             &mcpHandlers{deps: d},
 		market:          &marketHandlers{deps: d},
 		skillhub:        &skillhubHandlers{deps: d, client: newSkillhubClientFromEnv()},
-		issues:          &issuesHandlers{deps: d, tasks: tasks, stream: stream},
+		issues:          &issuesHandlers{deps: d, tasks: tasks, stream: stream, runs: runs},
 		tasks:           tasks,
-		runs:            &runsHandlers{deps: d, runnerControls: runnerControls, evalJobs: newRunEvalHub()},
+		runs:            runs,
+		codeReviews:     &codeReviewHandlers{deps: d},
 		previews:        &previewsHandlers{deps: d},
 		browser:         &browserHandlers{deps: d, runnerControls: runnerControls},
 		stream:          stream,
@@ -331,6 +334,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/assistant/attachments/:id", asst.downloadAttachment)
 	g.GET("/api/assistant/references", asst.workbenchReferences)
 	g.GET("/api/runs/:id/conversation", asst.runConversation)
+	g.POST("/api/runs/:id/review-conversation", asst.approvalReviewConversation)
 	g.GET("/api/runs/:id/control", api.runs.runControl)
 	g.POST("/api/assistant/sessions/:id/edit", asst.editSession)
 	g.GET("/api/issues/:id/conversations", asst.issueConversations)
@@ -344,6 +348,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.PUT("/api/assistant/sessions/:id/mode", asst.sessionMode)
 	g.GET("/api/assistant/sessions/:id/native-approvals", asst.nativeApprovals)
 	g.POST("/api/assistant/sessions/:id/native-approvals/:approvalId", asst.nativeApprovals)
+	g.POST("/api/assistant/sessions/:id/local-workspace", asst.bindLocalWorkspace)
 	g.PUT("/api/assistant/sessions/:id", asst.session)
 	g.DELETE("/api/assistant/sessions/:id", asst.session)
 	g.GET("/api/assistant/tasks", asst.listTasks)
@@ -550,12 +555,14 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/runs/:id/workspace", api.runs.runWorkspace)
 	g.GET("/api/runs/:id/workspace/tree", api.runs.runWorkspace)
 	g.GET("/api/runs/:id/workspace/file", api.runs.runWorkspace)
+	g.GET("/api/runs/:id/workspace/review-artifact", api.runs.approvalWorkspaceArtifact)
 	g.GET("/api/runs/:id/workspace/log", api.runs.runWorkspace)
 	g.GET("/api/runs/:id/workspace/commit", api.runs.runWorkspace)
 	g.GET("/api/runs/:id/workspace/diff", api.runs.runWorkspace)
 	g.GET("/api/runs/:id/workspace/search", api.runs.runWorkspace)
 	g.POST("/api/runs/:id/signals", api.runs.run)
 	g.GET("/api/runs/:id/artifacts/:name", api.runs.run)
+	g.POST("/api/runs/:id/artifacts/:name/open-local", api.runs.openLocalArtifact)
 	g.POST("/api/runs/:id/approve", api.runs.run)
 	g.POST("/api/runs/:id/reject", api.runs.run)
 	g.POST("/api/runs/:id/retry", api.runs.run)
@@ -571,6 +578,15 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/runs/:id/evals", api.runs.listRunEvals)
 	g.GET("/api/runs/:id/eval/stream", api.runs.streamRunEval)
 	g.POST("/api/runs/:id/eval/apply", api.runs.applyRunEval)
+	g.GET("/api/runs/:id/nodes/:nodeId/code-review", api.codeReviews.overview)
+	g.GET("/api/runs/:id/nodes/:nodeId/code-review/diff", api.codeReviews.diff)
+	g.POST("/api/runs/:id/nodes/:nodeId/code-review/threads", api.codeReviews.createThread)
+	g.PATCH("/api/runs/:id/nodes/:nodeId/code-review/threads/:threadId", api.codeReviews.updateThread)
+	g.POST("/api/runs/:id/nodes/:nodeId/code-review/threads/:threadId/argue", api.codeReviews.argueThread)
+	g.POST("/api/runs/:id/nodes/:nodeId/code-review/rounds", api.codeReviews.startRound)
+	g.POST("/api/runs/:id/nodes/:nodeId/code-review/rounds/:roundId/cancel", api.codeReviews.cancelRound)
+	g.POST("/api/runs/:id/nodes/:nodeId/code-review/cross-review", api.codeReviews.crossReview)
+	g.POST("/api/runs/:id/workspace/deliver-local-branch", api.runs.deliverWorkspaceLocalBranch)
 	g.GET("/api/runs/:id/preview", api.previews.runPreview)
 	g.GET("/api/runs/:id/preview/download", api.previews.downloadRunPreview)
 	g.PUT("/api/runs/:id/preview/backend", api.previews.updatePreviewBackend)
@@ -660,6 +676,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		mcpHandler.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 	})
 	g.POST("/internal/workspace-checkpoint", func(c *gin.Context) { e.HandleWorkspaceCheckpoint(c.Writer, c.Request) })
+	g.POST("/internal/runs/:id/code-review", func(c *gin.Context) { e.HandleCodeReviewControl(c.Writer, c.Request) })
 	g.POST(runnerWorkspaceRelayPath, handleRunnerWorkspaceRelay(e, runnerControls))
 	g.POST("/internal/agent-tools/:token/mcp", api.handleAgentToolMCP)
 	g.DELETE("/internal/agent-tools/:token/mcp", api.handleAgentToolMCP)

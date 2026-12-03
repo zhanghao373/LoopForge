@@ -184,10 +184,14 @@ func (h *assistantHandlers) prepareWorkbenchContext(c *gin.Context, req *assista
 	if !h.workbenchProjectAllowed(c, req.ProjectID, user.ID) {
 		return errNotProjectMember
 	}
+	session, sessionExists := h.repo.AssistantSession(assistantStorageOwner(h.repo, req.SessionID, user.ID), req.SessionID)
 	if req.SessionID != "" {
-		if old, ok := h.repo.AssistantSession(assistantStorageOwner(h.repo, req.SessionID, user.ID), req.SessionID); ok && old.ProjectID != req.ProjectID {
+		if sessionExists && session.ProjectID != req.ProjectID {
 			return fmt.Errorf("会话属于其他项目，请新建会话")
 		}
+	}
+	if session.ReviewNodeID != "" && req.RunID != session.RunID {
+		return fmt.Errorf("审核会话必须绑定本次 SOP 运行")
 	}
 	// Existing personal attachments remain usable when an unassigned conversation
 	// is explicitly bound to an authorized project. Never infer another user's files.
@@ -228,7 +232,16 @@ func (h *assistantHandlers) prepareWorkbenchContext(c *gin.Context, req *assista
 		if !h.projectWriterAllowed(c, domain.RunProjectID(r, ""), user.ID) {
 			return fmt.Errorf("只读成员不能在任务会话中执行 Agent 或修改工作区")
 		}
-		context.WriteString("当前 SOP 运行：" + text + "\nSOP 推进沿用既有暂停、审批、拒绝和重试接口。工作区工具用于停止后的修改与验证。\n")
+		context.WriteString("当前 SOP 运行：" + text + "\n")
+		if session.ReviewNodeID != "" {
+			reviewContext, err := approvalReviewTurnContext(r, session)
+			if err != nil {
+				return err
+			}
+			context.WriteString(reviewContext)
+		} else {
+			context.WriteString("SOP 推进沿用既有暂停、审批、拒绝和重试接口。工作区工具用于停止后的修改与验证。\n")
+		}
 	}
 	var mentioned []domain.AgentDefinition
 	var mentionedSkills []domain.SkillDefinition

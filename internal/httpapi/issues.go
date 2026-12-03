@@ -37,6 +37,7 @@ type issuesHandlers struct {
 	*deps
 	tasks  *tasksHandlers
 	stream *streamHandlers
+	runs   *runsHandlers
 }
 
 func (h issuesHandlers) importTAPD(c *gin.Context) {

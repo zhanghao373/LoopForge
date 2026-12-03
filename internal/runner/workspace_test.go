@@ -13,6 +13,40 @@ import (
 	"agentflow/internal/runtime"
 )
 
+func TestRunnerArchivesLegacyReviewOutsideWorkspaceReads(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "runs", "run-review", "workspace")
+	if err := os.MkdirAll(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	draft := "review-artifacts/legacy/backend-spec.md"
+	content := "old review"
+	files := []domain.WorkspaceArtifactFile{{Path: draft, Content: content, SHA256: runtime.WorkspaceContentSHA(content)}}
+	if _, err := runtime.RestoreMissingWorkspaceArtifacts(workspace, files); err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{cfg: Config{DefaultWorkspaceRoot: root}}
+	req := domain.RunnerWorkspaceRequest{
+		RunID: "run-review", RunStatus: "waiting", WorkspaceLayout: domain.RunnerWorkspaceLayoutShared,
+		Operation: domain.RunnerWorkspaceOperationArchiveReviewDrafts, Path: runtime.LegacyApprovalDrafts,
+	}
+	for range 2 {
+		if response := d.readRunnerWorkspace(context.Background(), req); response.Status != 200 {
+			t.Fatalf("archive failed: %+v", response)
+		}
+	}
+	req.Operation, req.Path = domain.RunnerWorkspaceOperationFile, draft
+	if response := d.readRunnerWorkspace(context.Background(), req); response.Status != 404 {
+		t.Fatalf("ordinary workspace reads can still see an old draft: %+v", response)
+	}
+	req.Operation = domain.RunnerWorkspaceOperationReadReviewDraft
+	response := d.readRunnerWorkspace(context.Background(), req)
+	var recovered struct{ Content string }
+	if response.Status != 200 || json.Unmarshal(response.Payload, &recovered) != nil || recovered.Content != content {
+		t.Fatalf("private recovery lost the draft: %+v", response)
+	}
+}
+
 func TestReadRunnerWorkspaceProvidesBoundedReadOnlyViews(t *testing.T) {
 	root := t.TempDir()
 	workspace := filepath.Join(root, "runs", "run-safe", "workspace")

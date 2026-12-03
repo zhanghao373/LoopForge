@@ -251,6 +251,12 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 	req.workspaceMode = savedConversation.Mode() == domain.AssistantModeWorkspace
 	sourceRoot := h.resolvedSourceRoot()
 	fullPrompt := h.turnPrompt(req, sourceRoot, false)
+	turnEngine, _ := assistantModelEngine(req.Model)
+	prevEngine := assistantConversationEngine(savedConversation.Messages, savedConversation.Executor)
+	if prevEngine != "" && prevEngine != turnEngine {
+		handoff := fmt.Sprintf("[跨 CLI 接力说明] 前序轮次由 %s 处理，本轮切换为你（%s）继续在同一会话与工作区中协作。请结合以下对话上下文，并在需要时直接用原生文件/Git 工具核实当前工作区最新状态后再处理。\n\n", assistantEngineLabel(prevEngine), assistantEngineLabel(turnEngine))
+		fullPrompt = handoff + fullPrompt
+	}
 	turn := fullPrompt
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
@@ -294,6 +300,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		toolSession = sess
 		sess.approvalReviewer = reviewer
 		sess.RunID = req.RunID
+		sess.ReviewNodeID = savedConversation.ReviewNodeID
 		sess.ChatSessionID = req.SessionID
 		sess.ChatOwnerID = ownerID
 		sess.turnMessages = append([]assistantMessage(nil), req.Messages...)
@@ -343,7 +350,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		toolFiles = files
 		defer sess.Close()
 		defer files.Cleanup()
-		if req.RunID == "" && h.engine != nil {
+		if h.engine != nil && (req.RunID == "" || sess.ReviewNodeID != "" && sess.WorkspaceToken == "") {
 			sess.workspaceTurn = newAssistantWorkspaceTurn(h.engine, cancelModel)
 			if scope := assistantControlScopeFrom(modelCtx); scope.GenerationID != "" {
 				generation := domain.AssistantGeneration{ID: scope.GenerationID, SessionID: req.SessionID, UserID: ownerID}
@@ -463,9 +470,8 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 			}
 			cliRoot = nativeSession.root
 		}
-		// A conversation stays on one CLI. A mismatch is a transcript from
-		// before that rule, and it starts a fresh CLI session.
-		turnEngine, _ := assistantModelEngine(req.Model)
+		// Switching CLI mid-conversation starts a fresh native CLI session
+		// seeded with the full transcript and handoff header.
 		if nativeSession == nil {
 			if state := readAssistantEngineState(cliRoot); state.Engine != turnEngine || state.HistoryRevision != savedConversation.HistoryRevision {
 				if resume {
@@ -496,6 +502,11 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 				mcp, settings, err := stageConversationToolFiles(cliRoot, toolFiles)
 				if err != nil {
 					return "", err
+				}
+				if toolSession.ReviewNodeID != "" {
+					if err = os.WriteFile(mcp, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+						return "", err
+					}
 				}
 				system := assistantSystemPromptForRequest(req, approvalMode)
 				if req.workspaceMode {
@@ -1042,7 +1053,7 @@ const assistantNativeSystemPrompt = `你是 LoopForge 的统一协作助手。�
 平台只读数据用 MCP 工具读取：当前项目和个人已安装的 HTTP MCP，以及 agentflow__issues_list、agentflow__workflows_get、agentflow__agents_list 等平台只读工具。GitHub 仓库可用 repositories_save 绑定；外部 MCP 的能力与工具名以当前已安装工具及 schema 为准，不要假设内置某个私有服务；外部 MCP 的全部工具都可调用，写入外部系统的调用按当前审批模式执行（完全权限直接执行，辅助模式先经自动审批，确认模式会被拒绝，此时把要做的改动告诉用户由其手动完成，不要放进 drafts）。不要把密钥写入参数。stdio MCP 不可用。
 分析运行为什么失败、卡住或需要人工确认时，先用 agentflow__runs_get 读取该运行：problems 列出失败或等待确认的节点、原因，credential 给出需要运行责任人本人配置的个人凭证与步骤。回答时说清卡在哪个节点、具体原因（引用原始错误）、需要谁做什么；凭证问题照 credential.steps 给出配置步骤，并告诉用户对话里的运行提醒卡片有「去配置」按钮可一键跳转。没读到 runs_get 结果前不要猜原因，也不要把凭证问题归因成执行机器故障。
 用户要你改代码、跑命令、构建或测试，或者要查看、评论、审查、合并 GitHub 上的 PR、Issue 时，就在本对话里直接做：调用 workbench_workspace_open 进入工作区（sandboxProfileId 按需要的语言和工具链选择运行环境，不填沿用当前工作区）。工作区是空目录，平台不预先检出仓库：交接后自己 git clone 需要的仓库，自己建分支、提交、推送、开 PR，GitHub API 用已设置的 GH_TOKEN（gh 或 curl）。工具返回 handoff=true 时只回复一句「好的。」并结束本阶段，不向用户解释内部切换，由平台保存原生日志并在同一执行机器的工作区内续接 CLI；handoff=false 表示 SOP 尚在执行，先用 runs_pause 或 runs_cancel 停下。续接后使用 CLI 原生文件、补丁和命令工具完成任务并跑相关测试，最后用简短的话说明改了哪些文件和测试结果。不要让用户去别的入口、另开会话或重复描述需求，也不要为此派发 SOP。推送到主分支、强推、合并 PR 只在用户明确要求时做；开好 PR 后把链接发给用户，平台会在本轮结束时自动把它登记到需求。当前对话没有选择项目、因而没有 workbench_workspace_open 时，请用户点对话右上角的项目名称选择项目（个人对话会直接绑定）后再发一次。平台模式中 cwd 是执行机器上的会话缓存目录，不是项目工作区，原生命令和写入不可用。不要在这里搜索或修改项目代码；先打开工作区，明确开始交接后结束当前阶段。工具集合不会在当前 CLI 内热更新，必须等平台重新启动 CLI 后才使用工作区原生工具；无需用户再发消息。需要打开或查看网页时用 workbench_browser_* 工具（普通对话先用 workbench_workspace_open 开工作区），不要把页面 URL 传给文件或终端工具。用户的浏览器访问不到执行机，但对话侧栏的「浏览器」页签就是你用的这个 Agent 浏览器，用户能实时看到并操作。给用户看页面时，用 workbench_browser_navigate 打开并用 workbench_browser_screenshot 截图（截图自动附在本轮回复里，显示在正文下方），再写出页面地址（file:///workspace/… 或 http://localhost:端口/…），用户点击地址就会在「浏览器」页签打开；工作区回收后这些地址就打不开了，所以要交付 HTML demo、报告等文件，在工作区里用 workbench_publish_artifact 传文件 path 附在回复里（HTML 可在产物栏交互预览）。改动大到需要多角色协作或用户要求走流程时，再建议派发 SOP。
-用户问平台有哪些 SOP 或准备派发任务时，先用 workflows_list / workflows_get 核对可用模板及项目已绑定的流程。优先推荐需求开发（generic-requirement-development，调研、澄清与提纲 → 确认 → 技术方案 → 确认 → 前后端各自并行完成开发 Spec、实现和代码评审 → 自测联调 → 人工验收 → 交付）或缺陷修复（generic-defect-repair，复现 → 定位 → 最小修复 → 回归和验收）。需求开发涵盖前后端联合交付；手动发起可用「仅前端」「仅后端」预设，也可逐节点勾选本次运行范围。结合项目配置给出一个明确推荐。
+用户问平台有哪些 SOP 或准备派发任务时，先用 workflows_list / workflows_get 核对可用模板及项目已绑定的流程。优先推荐需求开发（generic-requirement-development，调研、澄清与提纲 → 确认 → 技术方案 → 确认 → 统一生成前后端开发 Spec → 前后端并行实现和代码评审 → 自测联调 → 人工验收 → 交付）或缺陷修复（generic-defect-repair，复现 → 定位 → 最小修复 → 回归和验收）。手动发起需求开发时，可选「仅开发」从 Spec 开始并在任务输入中提供已确认的方案或明确的实现约束，也可选「仅前端」「仅后端」或逐节点勾选。结合项目配置给出一个明确推荐。
 ` + assistantGeneralChatPrompt
 
 const assistantWorkflowDocumentPrompt = `修改已有 SOP 时先用 workflows_get 或 workflows_revision_get 读取完整定义再改。workflows_save 按 id 整图覆盖 nodes 和 edges，未提交的节点会被删除。`

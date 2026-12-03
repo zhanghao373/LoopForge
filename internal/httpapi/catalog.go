@@ -1071,6 +1071,18 @@ func (h *catalogHandlers) workflows(c *gin.Context) {
 			for i := range v.Nodes {
 				node := &v.Nodes[i]
 				node.ExecutorOverrideID = strings.TrimSpace(node.ExecutorOverrideID)
+				node.InteractionMode = strings.TrimSpace(node.InteractionMode)
+				node.FixExecutorID = strings.TrimSpace(node.FixExecutorID)
+				if node.InteractionMode != "" && (node.Type != "agent" || node.InteractionMode != domain.NodeInteractionCodeReview) {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "节点「" + node.Name + "」的交互评审模式配置无效"})
+					return
+				}
+				if node.FixExecutorID != "" {
+					if _, ok := repo.SOPExecutor(node.FixExecutorID); !ok || !node.IsCodeReview() {
+						c.JSON(http.StatusBadRequest, gin.H{"error": "节点「" + node.Name + "」的默认修复执行器配置无效"})
+						return
+					}
+				}
 				if node.ExecutorOverrideID == "" {
 					continue
 				}

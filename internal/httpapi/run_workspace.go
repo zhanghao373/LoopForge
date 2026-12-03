@@ -132,6 +132,23 @@ type workspaceCommitFile struct {
 
 const workspaceLogLimit = 80
 
+func (h *runsHandlers) approvalWorkspaceArtifact(c *gin.Context) {
+	run, ok := h.repo.RunState(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "运行不存在"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
+	file, err := h.engine.ApprovalWorkspaceArtifact(ctx, run, c.Query("nodeId"), c.Query("artifactId"))
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"path": file.Path, "content": file.Content, "sha256": file.SHA256, "size": len(file.Content)})
+}
+
 func (h *runsHandlers) runWorkspace(c *gin.Context) {
 	run, ok := h.repo.RunState(c.Param("id"))
 	if !ok {
@@ -312,6 +329,12 @@ func (h *runsHandlers) proxyRunnerWorkspace(c *gin.Context, run domain.Run, runn
 		RunID: runnerWorkspaceRunID(run), RunStatus: run.Status, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, Operation: operation,
 		Path: path, Query: c.Query("q"), Ref: ref, Repositories: run.RepositoryContexts(),
 	}
+	if operation == domain.RunnerWorkspaceOperationInfo || run.ExecutionContext.LocalSourcesIsolated {
+		execution := run.ExecutionContext
+		request.LocalSourceDirectories = (domain.RunnerInvocation{
+			LocalSourcePath: execution.LocalSourcePath, LocalSourcePaths: execution.LocalSourcePaths, LocalBranchDelivery: execution.LocalBranchDelivery,
+		}).SourceDirectories()
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
 	defer cancel()
 	response, err := h.runnerControls.requestWorkspace(ctx, runnerID, request)
@@ -354,6 +377,14 @@ func (h *runsHandlers) proxyRunnerWorkspace(c *gin.Context, run domain.Run, runn
 			payload["readOnly"] = !h.workspaceWritable(c, run)
 			payload["pauseRequested"] = run.PauseRequested
 			payload["repositoryDetails"] = workspaceRepositoryDetails(run)
+			if run.ExecutionContext.LocalSourcePath != "" {
+				payload["localSourcePath"] = run.ExecutionContext.LocalSourcePath
+				shortID := strings.TrimPrefix(run.ID, "run-")
+				if len(shortID) > 10 {
+					shortID = shortID[:10]
+				}
+				payload["localBranchName"] = "loopforge/chat-" + shortID
+			}
 			h.workspaceLifecycleInfo(c, run, payload)
 			c.JSON(200, payload)
 			return
@@ -923,4 +954,58 @@ func readWorkspaceGitBlob(ctx context.Context, root string, run domain.Run, raw,
 		return string(out), int64(len(out)), nil
 	}
 	return "", 0, nil
+}
+
+func (h *runsHandlers) deliverWorkspaceLocalBranch(c *gin.Context) {
+	if !runtime.PersonalExecutorsOnly() {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	run, ok := h.repo.RunState(c.Param("id"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "工作区不存在"})
+		return
+	}
+	user, ok := h.requestUser(c.Request, true)
+	if !ok || user.ID <= 0 || !h.workspaceEditAllowed(c.Request, run, user.ID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "无权同步该工作区分支"})
+		return
+	}
+	if strings.TrimSpace(run.ExecutionContext.LocalSourcePath) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "该工作区未绑定本机代码目录"})
+		return
+	}
+	runnerID := h.engine.RunExecutionRunner(run)
+	if runnerID == "" || h.runnerControls == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "未找到工作区所属的本机执行机器"})
+		return
+	}
+	var body struct {
+		Branch string `json:"branch,omitempty"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096)).Decode(&body)
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	resp, err := h.runnerControls.requestWorkspace(ctx, runnerID, domain.RunnerWorkspaceRequest{
+		RunID:           runnerWorkspaceRunID(run),
+		RunKind:         run.Kind,
+		RunStatus:       run.Status,
+		WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout,
+		Operation:       domain.RunnerWorkspaceOperationDeliverLocalBranch,
+		Ref:             strings.TrimSpace(body.Branch),
+	})
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "连接本机执行机器同步分支失败"})
+		return
+	}
+	if resp.Error != "" {
+		status := resp.Status
+		if status < 400 || status > 599 {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"error": resp.Error})
+		return
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", resp.Payload)
 }

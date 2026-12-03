@@ -249,22 +249,35 @@ func BindAgentCLICommand(sandbox Sandbox, workspace string, command CommandSpec,
 	return argv, env, nil
 }
 
-func BindRunnerCursorLogin(ctx context.Context, sandbox Sandbox, workspace string, command CommandSpec, argv []string, models []domain.CLIModel) ([]string, map[string]string, func() error, error) {
+func BindRunnerAgentCLILogin(ctx context.Context, sandbox Sandbox, workspace string, command CommandSpec, argv []string, models []domain.CLIModel) ([]string, map[string]string, func() error, error) {
 	home, env, err := runnerAgentCLIHome(sandbox, workspace, command)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	fileAuth, cleanup, err := StageRunnerLocalLogin(ctx, AgentCLICursor, sandboxDriver(sandbox), home)
+	fileAuth, cleanup, err := StageRunnerLocalLogin(ctx, command.Provider, sandboxDriver(sandbox), home)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	for key, value := range cursorLoginEnvironment(env["HOME"], fileAuth) {
-		env[key] = value
-	}
-	if model := command.AgentCLI.Model; model != "" {
-		argv = withCursorModelArg(argv, CursorModelID(model, command.AgentCLI.Effort, models))
+	switch command.Provider {
+	case AgentCLICursor:
+		for key, value := range cursorLoginEnvironment(env["HOME"], fileAuth) {
+			env[key] = value
+		}
+		if model := command.AgentCLI.Model; model != "" {
+			argv = withCursorModelArg(argv, CursorModelID(model, command.AgentCLI.Effort, models))
+		}
+	case AgentCLIAntigravity:
+		for key, value := range antigravityLoginEnvironment() {
+			env[key] = value
+		}
+		argv = withAntigravityLocalLoginArgv(argv, command.AgentCLI)
 	}
 	return argv, env, cleanup, nil
+}
+
+func BindRunnerCursorLogin(ctx context.Context, sandbox Sandbox, workspace string, command CommandSpec, argv []string, models []domain.CLIModel) ([]string, map[string]string, func() error, error) {
+	command.Provider = AgentCLICursor
+	return BindRunnerAgentCLILogin(ctx, sandbox, workspace, command, argv, models)
 }
 
 func runnerAgentCLIHome(sandbox Sandbox, workspace string, command CommandSpec) (AgentCLIHome, map[string]string, error) {

@@ -14,8 +14,17 @@ import (
 
 type dispatchRequest struct {
 	IssueID, WorkflowID, ScheduleJobID, TriggerOrigin string
+	Input                                             string
 	Rerun                                             bool
 	TriggerUserID                                     int64
+	Launch                                            *issueSOPLaunch
+}
+
+type issueSOPLaunch struct {
+	Workflow             domain.WorkflowDefinition
+	Execution            domain.TelemetryContext
+	RepositoryID         string
+	UseIssueRepositories bool
 }
 
 func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
@@ -27,10 +36,13 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		return domain.Task{}, HTTPError{http.StatusConflict, reason}
 	}
 	responsible, err := d.repo.ResponsibleUser(issue)
-	if err != nil {
+	// An explicit launch has already authenticated the execution account
+	// and checked project write access. Other dispatches need an assignee
+	// or a project owner to resolve their execution identity.
+	if err != nil && req.Launch == nil {
 		return domain.Task{}, HTTPError{http.StatusConflict, err.Error()}
 	}
-	if issue.AssigneeUserID == 0 {
+	if err == nil && issue.AssigneeUserID == 0 {
 		issue, err = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
 			if current.AssigneeUserID == 0 {
 				current.AssigneeUserID = responsible.ID
@@ -90,6 +102,9 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			}
 		}
 	}
+	if req.Launch != nil {
+		runUserID = req.Launch.Execution.ResponsibleUserID
+	}
 	hasSameSOP := d.repo.IssueHasTaskForWorkflow(issue.ID, workflowID)
 	// A schedule only picks up untouched issues; another SOP lane is a human decision.
 	if scheduled && d.repo.IssueHasTask(issue.ID) {
@@ -107,15 +122,34 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 			repositoryIDs = []string{p.DefaultRepositoryID}
 		}
 	}
+	if req.Launch != nil && !req.Launch.UseIssueRepositories {
+		repositoryIDs = nil
+		if req.Launch.RepositoryID != "" {
+			repositoryIDs = []string{req.Launch.RepositoryID}
+		}
+	}
+	if req.Launch != nil && sopLaunchNeedsSource(req.Launch.Workflow) && len(repositoryIDs) == 0 &&
+		len(domain.LocalSourceSelection(req.Launch.Execution.LocalSourcePath, req.Launch.Execution.LocalSourcePaths)) == 0 {
+		return domain.Task{}, HTTPError{http.StatusBadRequest, "请选择需求仓库或本机目录作为代码来源"}
+	}
 	var boundRepositories []domain.Repository
 	for _, id := range repositoryIDs {
 		repository, found := d.repo.Repository(id)
-		if !found || repository.ProjectID != issue.ProjectID {
+		if !found || repository.ProjectID != issue.ProjectID || req.Launch != nil && strings.TrimSpace(repository.CloneURL) == "" {
 			return domain.Task{}, HTTPError{http.StatusBadRequest, "bound repository is invalid"}
 		}
 		boundRepositories = append(boundRepositories, repository)
 	}
 	branchSelection := issue
+	if req.Launch != nil && !req.Launch.UseIssueRepositories {
+		branchSelection.BaseBranch = ""
+		branchSelection.RepositoryBranches = make(map[string]string, len(boundRepositories))
+		for _, repository := range boundRepositories {
+			if branch := issue.WorkBranchForRepository(repository.ID); branch != "" && !legacyIssueDefaultBranch(branch, repository) {
+				branchSelection.RepositoryBranches[repository.ID] = branch
+			}
+		}
+	}
 	if len(boundRepositories) > 0 && legacyIssueDefaultBranch(branchSelection.BaseBranch, boundRepositories[0]) {
 		branchSelection.BaseBranch = ""
 	}
@@ -137,7 +171,10 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		}
 		repositories = append(repositories, rc)
 	}
-	input := issue.Title + "\n\n" + issue.Description
+	input := strings.TrimSpace(req.Input)
+	if input == "" {
+		input = issue.Title + "\n\n" + issue.Description
+	}
 	if block := issue.IdentityBlock(); block != "" {
 		input += "\n\n" + block
 	}
@@ -210,7 +247,19 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 		return domain.Task{}, err
 	}
 	tapdID := issue.RequirementTAPDID()
-	run, err := d.engine.StartWithRepositoriesContext(workflowID, input, repositories, domain.TelemetryContext{ProjectID: issue.ProjectID, IssueID: issue.ID, TAPDID: tapdID, ResponsibleUserID: runUserID, IssueNumber: issue.Number, TaskID: taskID, ScheduleJobID: strings.TrimSpace(req.ScheduleJobID)})
+	execution := domain.TelemetryContext{}
+	if req.Launch != nil {
+		execution = req.Launch.Execution
+	}
+	execution.ProjectID, execution.IssueID, execution.TAPDID = issue.ProjectID, issue.ID, tapdID
+	execution.ResponsibleUserID, execution.IssueNumber = runUserID, issue.Number
+	execution.TaskID, execution.ScheduleJobID = taskID, strings.TrimSpace(req.ScheduleJobID)
+	var run domain.Run
+	if req.Launch != nil {
+		run, err = d.engine.StartSelectedSOP(req.Launch.Workflow, input, repositories, execution)
+	} else {
+		run, err = d.engine.StartWithRepositoriesContext(workflowID, input, repositories, execution)
+	}
 	if err != nil {
 		task.Status = "failed"
 		_ = d.repo.PutTask(task)

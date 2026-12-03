@@ -30,7 +30,7 @@ func materializeInputs(workspace string, wf domain.WorkflowDefinition, node doma
 		}
 	}
 	prior := ancestors(wf, node.ID)
-	selected := latestInputArtifacts(run.Artifacts, sources, prior)
+	selected := latestInputArtifacts(localSOPArtifactInputs(run, run.Artifacts), sources, prior)
 	var manifest strings.Builder
 	for _, artifact := range selected {
 		if artifact.Name == "repository-patch" {
@@ -329,6 +329,15 @@ func collectArtifactsMode(outputs nodeOutputs, run domain.Run, node domain.Workf
 		}
 	}
 	patchTargets := run.RepositoryContexts()
+	if run.ExecutionContext.LocalSourcesIsolated {
+		directories := domain.LocalSourceDirectories(run.ExecutionContext.LocalSourcePaths)
+		if directory := run.ExecutionContext.LocalSourceGroups[node.LaunchGroup]; directory != "" {
+			directories = []string{directory}
+		}
+		for _, directory := range directories {
+			patchTargets = append(patchTargets, domain.RepositoryContext{WorkspaceDir: directory})
+		}
+	}
 	if len(patchTargets) == 0 {
 		// Runs without any repository context still collect a workspace-root
 		// patch so handoff between nodes keeps working.

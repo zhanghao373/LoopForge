@@ -58,7 +58,10 @@ func (e *Engine) SOPLaunchCLIs(workflow domain.WorkflowDefinition) ([]SOPLaunchC
 						items = append(items, SOPLaunchCLI{Node: node.Name, Provider: "terminal"})
 					}
 					if v.Review != nil {
-						ex, _ := repo.SOPExecutor(v.Review.ExecutorID)
+						ex, ok := repo.BuiltInExecutorForKind(v.Review.ExecutorID)
+						if !ok {
+							return fmt.Errorf("Verifier「%s」的评审执行器不可用", v.Name)
+						}
 						items = append(items, SOPLaunchCLI{Node: node.Name + " · " + v.Name, Provider: ex.Kind, Name: ex.Name, Review: true})
 					}
 				}
