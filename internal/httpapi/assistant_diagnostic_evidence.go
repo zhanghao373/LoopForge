@@ -340,10 +340,20 @@ func (a *assistantDiagnosticAttempt) nativeMetadata(raw map[string]any) {
 	get := func(v map[string]any, key string) string { value, _ := v[key].(string); return value }
 	params, _ := raw["params"].(map[string]any)
 	result, _ := raw["result"].(map[string]any)
+	initObj, _ := raw["init"].(map[string]any)
+	stepObj, _ := raw["step_update"].(map[string]any)
 	version := ""
 	for _, key := range []string{"claude_code_version", "codebuddy_version", "cliVersion"} {
 		if value := get(raw, key); diagnosticVersion.MatchString(value) {
 			version = value
+		}
+	}
+	if version == "" {
+		for _, key := range []string{"version", "cli_version", "cliVersion"} {
+			if value := get(initObj, key); diagnosticVersion.MatchString(value) {
+				version = value
+				break
+			}
 		}
 	}
 	// Codex initialize returns a userAgent; extract only the version, not host
@@ -359,9 +369,11 @@ func (a *assistantDiagnosticAttempt) nativeMetadata(raw map[string]any) {
 		if version != "" {
 			attempt.CLIVersion, attempt.VersionSource = version, "native_handshake"
 		}
-		for _, key := range []string{"session_id", "sessionId", "sessionID", "conversation_id"} {
-			if id := get(raw, key); id != "" {
-				attempt.NativeSessionID = sanitizeAssistantDiagnostic(id, a.user, 160)
+		for _, container := range []map[string]any{raw, initObj, stepObj, result} {
+			for _, key := range []string{"session_id", "sessionId", "sessionID", "conversation_id"} {
+				if id := get(container, key); id != "" {
+					attempt.NativeSessionID = sanitizeAssistantDiagnostic(id, a.user, 160)
+				}
 			}
 		}
 		if id := get(params, "threadId"); id != "" {

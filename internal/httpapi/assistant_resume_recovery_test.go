@@ -84,9 +84,13 @@ func TestResumeRecoverableOnlyForUnusableJournals(t *testing.T) {
 	ctx := context.Background()
 	for _, err := range []error{
 		errAssistantSessionMissing,
+		assistantSessionMissingError{engine: runtime.AgentCLIAntigravity},
+		errors.New("conversation not found"),
+		errors.New("session does not exist"),
 		errors.New("exit status 1; stderr=API Error: 400 the request parameters were rejected by the model provider"),
 		errors.New("API Error: 400 {\"error\":\"the conversation must end with a user message\"}"),
 		errAssistantMissingResult,
+		assistantMissingResultError{engine: runtime.AgentCLIAntigravity},
 		errors.New("exit status 1"),
 	} {
 		if !assistantResumeRecoverable(ctx, err) {

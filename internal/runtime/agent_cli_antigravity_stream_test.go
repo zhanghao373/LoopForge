@@ -75,3 +75,30 @@ func TestAntigravityStreamFailureFallsBackToStepError(t *testing.T) {
 		t.Fatalf("unknown step should emit nothing: %v", lines)
 	}
 }
+
+func TestAntigravityStreamCapturesNestedAndLateConversationID(t *testing.T) {
+	nestedInit := translateAntigravity(
+		`{"event":"init","init":{"conversation_id":"conv-nested","model":"gemini-x"}}`,
+		`{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","tool_info":{"name":"run_command","parameters":{"cmd":"pwd"}}}}`,
+	)
+	if len(nestedInit) < 2 || !strings.Contains(nestedInit[0], `"session_id":"conv-nested"`) {
+		t.Fatalf("nested init conversation_id lost: %v", nestedInit)
+	}
+	if !strings.Contains(strings.Join(nestedInit, "\n"), `"id":"conv-nested#1"`) {
+		t.Fatalf("tool step did not fall back to stream session_id: %v", nestedInit)
+	}
+	lateStep := translateAntigravity(
+		`{"event":"init","init":{"model":"gemini-x"}}`,
+		`{"event":"step_update","step_update":{"step_index":0,"conversation_id":"conv-step","step_type":"agent_response","text_delta":"ok","state":"DONE"}}`,
+		`{"event":"result","result":{"status":"SUCCESS","response":"ok"}}`,
+	)
+	if last := lateStep[len(lateStep)-1]; !strings.Contains(last, `"session_id":"conv-step"`) {
+		t.Fatalf("late step conversation_id not propagated to result: %s", last)
+	}
+	lateResult := translateAntigravity(
+		`{"event":"result","result":{"conversation_id":"conv-result","status":"SUCCESS","response":"ok"}}`,
+	)
+	if len(lateResult) == 0 || !strings.Contains(lateResult[len(lateResult)-1], `"session_id":"conv-result"`) {
+		t.Fatalf("result conversation_id lost: %v", lateResult)
+	}
+}

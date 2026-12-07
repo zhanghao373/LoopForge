@@ -17,8 +17,18 @@ import (
 
 var (
 	errAssistantNativeBusy     = errors.New("共享会话正在另一进程中生成，请稍后重试")
-	errAssistantSessionMissing = errors.New("CodeBuddy session transcript is missing")
+	errAssistantSessionMissing = errors.New("CLI session transcript is missing")
 )
+
+type assistantSessionMissingError struct{ engine string }
+
+func (e assistantSessionMissingError) Error() string {
+	return fmt.Sprintf("%s session transcript is missing", assistantEngineLabel(e.engine))
+}
+
+func (e assistantSessionMissingError) Is(target error) bool {
+	return target == errAssistantSessionMissing
+}
 
 // This is a local continuation cache, not the authoritative chat transcript.
 // A ready checkpoint is written only after the corresponding reply is saved.
@@ -83,14 +93,15 @@ func openAssistantNativeSession(req assistantRequest, saved domain.AssistantSess
 		return nil, err
 	}
 	// Model settings, mode, approval and selected assets can change without
-	// replacing the CLI journal. History edits explicitly bump its revision.
-	engine, _ := assistantModelEngine(req.Model)
+	// replacing the CLI journal. History edits explicitly bump its revision,
+	// and switching CLIs changes contextHash so the new CLI starts fresh.
+	engine, _ := assistantModelEngine(assistantRequestModel(req.Executor, req.Model))
 	context, _ := json.Marshal([]any{saved.ID, engine})
 	sum := sha256.Sum256(context)
 	contextHash := hex.EncodeToString(sum[:])
 	hashes := assistantMessageHashes(req.Messages)
 	old := native.checkpoint
-	native.resume = old.SessionID != "" && old.HistoryRevision == saved.HistoryRevision && len(old.MessageHashes) <= len(hashes)
+	native.resume = old.SessionID != "" && old.HistoryRevision == saved.HistoryRevision && old.ContextHash == contextHash && len(old.MessageHashes) <= len(hashes)
 	if native.resume {
 		for i, hash := range old.MessageHashes {
 			if hashes[i] != hash {

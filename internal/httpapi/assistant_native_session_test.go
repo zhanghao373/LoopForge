@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -505,4 +506,168 @@ func TestSharedNativeSessionLive(t *testing.T) {
 		t.Fatal("second key failed to recall the first key's native context")
 	}
 	t.Log("Two live keys continued the same native session through the application handlers and isolated MySQL.")
+}
+
+func TestSharedNativeSessionStartsFreshWhenSwitchingEngine(t *testing.T) {
+	_, a, _, _, saved := sharedWorkbenchFixture(t)
+	req := assistantRequest{SessionID: saved.ID, Model: "glm-5.3-ioa", Messages: saved.Messages}
+	first, err := openAssistantNativeSession(req, saved, a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := first.checkpoint.SessionID
+	first.checkpoint.Unstarted = false
+	if err := first.begin(); err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+
+	// Switching to Antigravity must not attempt to resume the CodeBuddy journal.
+	switchedReq := assistantRequest{SessionID: saved.ID, Model: "agy:gemini-3.1-pro", Messages: append(append([]assistantMessage(nil), saved.Messages...), assistantMessage{Role: "user", Content: "换 agy 继续"})}
+	switched, err := openAssistantNativeSession(switchedReq, saved, a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if switched.resume || switched.checkpoint.SessionID == id || !switched.checkpoint.Unstarted {
+		t.Fatalf("engine switch reused prior CLI checkpoint: resume=%v sameID=%v unstarted=%v", switched.resume, switched.checkpoint.SessionID == id, switched.checkpoint.Unstarted)
+	}
+	agyID := switched.checkpoint.SessionID
+	switched.checkpoint.Unstarted = false
+	if err := switched.begin(); err != nil {
+		t.Fatal(err)
+	}
+	switched.Close()
+
+	// Staying on Antigravity keeps resuming the new checkpoint.
+	sameReq := assistantRequest{SessionID: saved.ID, Model: "agy:default", Messages: append(append([]assistantMessage(nil), switchedReq.Messages...), assistantMessage{Role: "user", Content: "继续用 agy"})}
+	same, err := openAssistantNativeSession(sameReq, saved, a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer same.Close()
+	if !same.resume || same.checkpoint.SessionID != agyID {
+		t.Fatalf("same-engine follow-up did not resume: resume=%v id=%q want=%q", same.resume, same.checkpoint.SessionID, agyID)
+	}
+}
+
+func TestAssistantEngineSpecificSessionAndResultErrors(t *testing.T) {
+	root := t.TempDir()
+	if assistantHasNativeResumeHandle(root, runtime.AgentCLIAntigravity, "s1") {
+		t.Fatal("missing agy handle reported as resumable")
+	}
+	if assistantHasNativeResumeHandle(root, assistantEngineCodex, "s1") {
+		t.Fatal("missing codex thread reported as resumable")
+	}
+	if !assistantHasNativeResumeHandle(root, assistantEngineCodeBuddy, "s1") || !assistantHasNativeResumeHandle(root, assistantEngineClaude, "s1") {
+		t.Fatal("direct-resume CLIs must not require a local session map")
+	}
+	if err := writeAgentCLISession(root, runtime.AgentCLIAntigravity, "s1", "conv-agy-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !assistantHasNativeResumeHandle(root, runtime.AgentCLIAntigravity, "s1") {
+		t.Fatal("recorded agy handle was not recognized")
+	}
+
+	missing := assistantSessionMissingError{engine: runtime.AgentCLIAntigravity}
+	if !errors.Is(missing, errAssistantSessionMissing) || !strings.Contains(missing.Error(), "Antigravity") || strings.Contains(missing.Error(), "CodeBuddy") {
+		t.Fatalf("unexpected agy missing-session error: %v", missing)
+	}
+	_, err := decodeAssistantCLIResultForEngine(runtime.AgentCLIAntigravity, "", false, nil, nil)
+	if !errors.Is(err, errAssistantMissingResult) || !strings.Contains(err.Error(), "Antigravity") || strings.Contains(err.Error(), "CodeBuddy") {
+		t.Fatalf("unexpected agy missing-result error: %v", err)
+	}
+	_, err = decodeAssistantCLIResultForEngine(runtime.AgentCLIAntigravity, "boom", true, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "Antigravity 本轮未完成") || strings.Contains(err.Error(), "CodeBuddy") {
+		t.Fatalf("unexpected agy incomplete-result error: %v", err)
+	}
+}
+
+func TestSharedAgySwitchAndMissingHandleAvoidFailedSetupAttempt(t *testing.T) {
+	h, a, b, _, session := sharedWorkbenchFixture(t)
+	for _, u := range []*domain.User{&a, &b} {
+		key := fmt.Sprintf("agy-key-%d", u.ID)
+		updated, err := h.repo.UpdateUserCredentials(u.ID, repo.UserCredentialUpdate{
+			AgentCLICredentials: map[string]repo.AgentCLICredentialUpdate{
+				runtime.AgentCLIAntigravity: {APIKey: key},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		*u = updated
+	}
+	_, cbCalls := nativeCLIRecorder(t)
+
+	agyDir := t.TempDir()
+	agyBin, agyCapture := filepath.Join(agyDir, "agy"), filepath.Join(agyDir, "calls")
+	agyScript := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+printf '%%s\n' '{"event":"init","conversation_id":"agy-conv-1","init":{"model":"gemini-3.1-pro","version":"1.2.3"}}'
+printf '%%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"agy 回复"}}'
+`, agyCapture)
+	if err := os.WriteFile(agyBin, []byte(agyScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTFLOW_AGY_BIN", agyBin)
+
+	// Turn 1: CodeBuddy establishes the shared native session.
+	session = sendNativeTurn(t, h, a, session, "第一轮用 CodeBuddy")
+	if len(cbCalls()) != 1 {
+		t.Fatalf("codebuddy calls=%d", len(cbCalls()))
+	}
+
+	sendAgy := func(actor domain.User, sess domain.AssistantSession, msg string) (domain.AssistantSession, domain.AssistantDiagnostics) {
+		t.Helper()
+		messages := append(append([]assistantMessage(nil), sess.Messages...), assistantMessage{Role: "user", Content: msg})
+		body, _ := json.Marshal(assistantRequest{ProjectID: sess.ProjectID, RunID: sess.RunID, SessionID: sess.ID, Model: "agy:gemini-3.1-pro", Messages: messages})
+		c, w := workbenchContext(actor, "POST", "/api/assistant/chat", bytes.NewBuffer(body))
+		h.chat(c)
+		if w.Code != 200 {
+			t.Fatalf("agy chat status %d: %s", w.Code, w.Body.String())
+		}
+		saved, _ := h.repo.SharedAssistantSession(sess.ID)
+		job, _ := h.repo.AssistantGeneration(sess.UserID, sess.ID)
+		report, ok := h.repo.AssistantDiagnostics(sess.UserID, sess.ID, job.ID)
+		if !ok {
+			t.Fatal("missing diagnostics report")
+		}
+		return saved, report
+	}
+
+	// Turn 2: Switching to agy starts cleanly on attempt 1 with handoff context.
+	var report domain.AssistantDiagnostics
+	session, report = sendAgy(b, session, "切到 agy 继续")
+	if len(report.Attempts) != 1 || report.Attempts[0].Resume || report.Attempts[0].Status != "completed" {
+		t.Fatalf("unexpected attempts on engine switch: %+v", report.Attempts)
+	}
+	if report.Attempts[0].CLIVersion != "1.2.3" {
+		t.Fatalf("expected agy init version 1.2.3, got %q", report.Attempts[0].CLIVersion)
+	}
+	rawCalls, err := os.ReadFile(agyCapture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawCalls), "[跨 CLI 接力说明]") || strings.Contains(string(rawCalls), "--conversation") {
+		t.Fatalf("first agy turn should carry handoff header without --conversation: %s", rawCalls)
+	}
+
+	// Turn 3: Next agy turn resumes agy-conv-1.
+	session, report = sendAgy(a, session, "继续用 agy")
+	if len(report.Attempts) != 1 || !report.Attempts[0].Resume || report.Attempts[0].Status != "completed" {
+		t.Fatalf("second agy turn did not resume cleanly: %+v", report.Attempts)
+	}
+	rawCalls, _ = os.ReadFile(agyCapture)
+	if !strings.Contains(string(rawCalls), "--conversation agy-conv-1") {
+		t.Fatalf("second agy turn did not pass --conversation agy-conv-1: %s", rawCalls)
+	}
+
+	// Turn 4: Even if agent-cli-sessions.json disappears, agy starts fresh
+	// directly without logging a failed setup attempt.
+	if err := os.Remove(agentCLISessionsPath(assistantSharedSessionRoot(session.ID))); err != nil {
+		t.Fatal(err)
+	}
+	_, report = sendAgy(b, session, "缓存丢了以后继续")
+	if len(report.Attempts) != 1 || report.Attempts[0].Resume || report.Attempts[0].Status != "completed" {
+		t.Fatalf("missing handle caused a failed resume attempt: %+v", report.Attempts)
+	}
 }

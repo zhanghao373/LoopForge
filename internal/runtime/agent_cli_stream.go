@@ -413,16 +413,37 @@ type antigravityStream struct {
 	failure string
 }
 
+func antigravityConversationID(raw, nested map[string]any) string {
+	for _, m := range []map[string]any{raw, nested} {
+		for _, key := range []string{"conversation_id", "session_id", "conversationId", "sessionId"} {
+			if id := strings.TrimSpace(stringValue(m[key])); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
 func (a *antigravityStream) translate(s *ClaudeStream, raw map[string]any) []string {
 	switch stringValue(raw["event"]) {
 	case "init":
 		init, _ := raw["init"].(map[string]any)
-		return s.Init(stringValue(raw["conversation_id"]), stringValue(init["model"]))
+		return s.Init(antigravityConversationID(raw, init), stringValue(init["model"]))
 	case "step_update":
 		step, _ := raw["step_update"].(map[string]any)
+		if s.SessionID == "" {
+			if id := antigravityConversationID(raw, step); id != "" {
+				s.SessionID = id
+			}
+		}
 		return a.translateStep(s, step)
 	case "result":
 		result, _ := raw["result"].(map[string]any)
+		if s.SessionID == "" {
+			if id := antigravityConversationID(raw, result); id != "" {
+				s.SessionID = id
+			}
+		}
 		failed := stringValue(result["status"]) != "SUCCESS"
 		text := stringValue(result["response"])
 		if failed {
@@ -479,7 +500,11 @@ func (a *antigravityStream) responseStep(s *ClaudeStream, step map[string]any, i
 // mcp__<server>__<tool> name) and, once the step is DONE, its result.
 func antigravityToolStep(s *ClaudeStream, step map[string]any, index int64, done bool) []string {
 	info, _ := step["tool_info"].(map[string]any)
-	id := fmt.Sprintf("%s#%d", stringValue(step["conversation_id"]), index)
+	convID := stringValue(step["conversation_id"])
+	if convID == "" {
+		convID = s.SessionID
+	}
+	id := fmt.Sprintf("%s#%d", convID, index)
 	name := stringValue(info["name"])
 	input := info["parameters"]
 	if params, ok := input.(map[string]any); ok && name == "call_mcp_tool" {

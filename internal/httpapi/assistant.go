@@ -253,9 +253,10 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 	fullPrompt := h.turnPrompt(req, sourceRoot, false)
 	turnEngine, _ := assistantModelEngine(req.Model)
 	prevEngine := assistantConversationEngine(savedConversation.Messages, savedConversation.Executor)
+	handoffHeader := ""
 	if prevEngine != "" && prevEngine != turnEngine {
-		handoff := fmt.Sprintf("[跨 CLI 接力说明] 前序轮次由 %s 处理，本轮切换为你（%s）继续在同一会话与工作区中协作。请结合以下对话上下文，并在需要时直接用原生文件/Git 工具核实当前工作区最新状态后再处理。\n\n", assistantEngineLabel(prevEngine), assistantEngineLabel(turnEngine))
-		fullPrompt = handoff + fullPrompt
+		handoffHeader = fmt.Sprintf("[跨 CLI 接力说明] 前序轮次由 %s 处理，本轮切换为你（%s）继续在同一会话与工作区中协作。请结合以下对话上下文，并在需要时直接用原生文件/Git 工具核实当前工作区最新状态后再处理。\n\n", assistantEngineLabel(prevEngine), assistantEngineLabel(turnEngine))
+		fullPrompt = handoffHeader + fullPrompt
 	}
 	turn := fullPrompt
 	ctx, cancel := context.WithCancel(c.Request.Context())
@@ -489,6 +490,22 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 				}
 			}
 		}
+		// When a CLI requires a server-side session map (Codex / agent CLIs) and
+		// no native handle was recorded yet, start fresh directly instead of
+		// logging a doomed setup-phase resume failure before falling back.
+		if resume && !assistantHasNativeResumeHandle(cliRoot, turnEngine, cliSessionID) {
+			if nativeSession != nil {
+				if err := nativeSession.restart(); err != nil {
+					fail(500, "无法保存共享会话缓存")
+					return
+				}
+				cliSessionID = nativeSession.checkpoint.SessionID
+			} else {
+				cliSessionID = newAssistantSessionID()
+			}
+			resume = false
+			turn = fullPrompt
+		}
 		generate = func(ctx context.Context, prompt string, u domain.User) (string, error) {
 			// A mode request completes its CLI phase normally. Waiting for exit
 			// drains output and lets each CLI commit tool results to its native
@@ -496,6 +513,18 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 			restarted := false
 			for switches := 0; switches < 8; switches++ {
 				req.workspaceMode = toolSession.RuntimeMode == domain.AssistantModeWorkspace
+				if switches > 0 && resume && !assistantHasNativeResumeHandle(cliRoot, turnEngine, cliSessionID) {
+					if nativeSession != nil {
+						if err := nativeSession.restart(); err != nil {
+							return "", err
+						}
+						cliSessionID = nativeSession.checkpoint.SessionID
+					} else {
+						cliSessionID = newAssistantSessionID()
+					}
+					resume = false
+					prompt = handoffHeader + h.freshPhasePrompt(req, sourceRoot, switches)
+				}
 				if err := h.writeConversationAssets(cliRoot, req); err != nil {
 					return "", err
 				}
@@ -580,7 +609,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 						cliSessionID = newAssistantSessionID()
 					}
 					resume = false
-					prompt = h.freshPhasePrompt(req, sourceRoot, switches)
+					prompt = handoffHeader + h.freshPhasePrompt(req, sourceRoot, switches)
 					continue
 				}
 				if err != nil {
@@ -1509,7 +1538,7 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 		return "", "", err
 	}
 	if inv.resumeMissing {
-		return "", sessionID, errAssistantSessionMissing
+		return "", sessionID, assistantSessionMissingError{engine: engine}
 	}
 	command := inv.command.WithPrivateHomeDir(filepath.Join(root, "home"))
 	workspace := filepath.Join(root, "ws")
@@ -1610,7 +1639,7 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 		inv.finish(err == nil && !resultError && final != "")
 	}
 	if req.Resume && missingSession && !modelStarted && final == "" && ctx.Err() == nil {
-		return "", sessionID, errAssistantSessionMissing
+		return "", sessionID, assistantSessionMissingError{engine: engine}
 	}
 	authRejected := credentialRejected || (streamError != nil && assistantAuthFailureText(streamError.Error()))
 	if req.LocalLogin && err != nil {
@@ -1627,7 +1656,7 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 	} else if streamError != nil && (final == "" || resultError) {
 		err = streamError
 	}
-	out, err := decodeAssistantCLIResult(final, resultError, err, stderrTail)
+	out, err := decodeAssistantCLIResultForEngine(engine, final, resultError, err, stderrTail)
 	if err != nil {
 		diagnosticID := ""
 		if attempt != nil {
@@ -1687,6 +1716,10 @@ func isCredentialRejection(text string) bool {
 }
 
 func decodeAssistantCLIResult(final string, resultError bool, processErr error, stderr []string) (string, error) {
+	return decodeAssistantCLIResultForEngine(assistantEngineCodeBuddy, final, resultError, processErr, stderr)
+}
+
+func decodeAssistantCLIResultForEngine(engine, final string, resultError bool, processErr error, stderr []string) (string, error) {
 	if assistantCLIMaxTurns(final) {
 		return "", runtime.ErrMaxTurns
 	}
@@ -1702,13 +1735,13 @@ func decodeAssistantCLIResult(final string, resultError bool, processErr error, 
 		if len(stderr) > 0 {
 			msg = "; stderr=" + strings.Join(stderr, " | ")
 		}
-		return "", fmt.Errorf("%w%s", errAssistantMissingResult, msg)
+		return "", fmt.Errorf("%w%s", assistantMissingResultError{engine: engine}, msg)
 	}
 	if resultError {
 		// CodeBuddy often sets is_error on max-turns / envelope warnings while
 		// still returning the assistant JSON the control plane needs.
 		if _, ok := recoverAssistantProtocol(final, ""); !ok {
-			return "", fmt.Errorf("CodeBuddy 本轮未完成：%s", truncateRunes(final, 500))
+			return "", fmt.Errorf("%s 本轮未完成：%s", assistantEngineLabel(engine), truncateRunes(final, 500))
 		}
 		log.Printf("assistant CLI marked is_error=true with %d-byte structured result; using body", len(final))
 	}

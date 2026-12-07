@@ -319,4 +319,23 @@ func writeCodexThread(root, sessionID, threadID string) error {
 	return os.WriteFile(codexThreadsPath(root), data, 0o600)
 }
 
+// assistantHasNativeResumeHandle reports whether the server-side session map
+// required to resume a CLI session already exists locally. CodeBuddy and
+// Claude Code resume by the chat session ID directly; Codex and agent CLIs
+// require the native thread/session ID captured from an earlier turn.
+func assistantHasNativeResumeHandle(root, engine, sessionID string) bool {
+	switch engine {
+	case assistantEngineCodex:
+		thread := readCodexThread(root, sessionID)
+		return thread != "" && codexConfigKeyRe.MatchString(thread)
+	case assistantEngineCodeBuddy, assistantEngineClaude, "":
+		return true
+	default:
+		if runtime.IsAgentCLI(engine) {
+			return agentCLISessionValid(readAgentCLISession(root, engine, sessionID))
+		}
+		return true
+	}
+}
+
 var errAssistantEngineUnsupported = errors.New("该调用只支持 CodeBuddy 模型")

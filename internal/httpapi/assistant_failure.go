@@ -14,8 +14,18 @@ import (
 	"agentflow/internal/runtime"
 )
 
-var errAssistantMissingResult = errors.New("CodeBuddy did not emit type=result")
+var errAssistantMissingResult = errors.New("CLI did not emit type=result")
 var errAssistantExecutionUnavailable = errors.New("conversation execution machine unavailable")
+
+type assistantMissingResultError struct{ engine string }
+
+func (e assistantMissingResultError) Error() string {
+	return assistantEngineLabel(e.engine) + " did not emit type=result"
+}
+
+func (e assistantMissingResultError) Is(target error) bool {
+	return target == errAssistantMissingResult
+}
 
 func assistantCLIMaxTurns(text string) bool {
 	text = strings.ToLower(strings.TrimSpace(text))

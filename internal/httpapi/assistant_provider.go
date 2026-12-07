@@ -231,6 +231,10 @@ func runAlternateAssistantCLI(ctx context.Context, req assistantCLIRequest, user
 		// the authenticated tool session holds the actual reply in that case.
 		return "", req.SessionID, nil
 	}
-	out, err := decodeAssistantCLIResult(final, resultError, nil, nil)
+	engine := assistantLegacyExecutor(req.Executor)
+	if engine == "" {
+		engine = assistantEngineCodeBuddy
+	}
+	out, err := decodeAssistantCLIResultForEngine(engine, final, resultError, nil, nil)
 	return out, req.SessionID, err
 }
