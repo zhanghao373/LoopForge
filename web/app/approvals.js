@@ -29,6 +29,7 @@ function waitingActionButtons(runId,nodeId,nr,node,nodes,run=cachedRun(runId),sm
   if(!runAcceptsApproval(run)||nr?.status!=='waiting_approval'||runRecoveryKind(nr))return '';
   const size=small?' small':'';
   if(turnsExhausted(nr))return `<button class="button primary${size}" data-retry-node="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">重试本节点</button><button class="button danger-outline${size}" data-decline-retry="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}">不重试</button>`;
+  if(suggestedReworkTargets(node,nr,nodes).length)return suggestedReworkButtonHTML(runId,nodeId,nr,small)+'<button class="button ghost" data-retry-node="'+escapeHTML(runId)+'" data-node="'+escapeHTML(nodeId)+'">补充信息，重跑当前节点</button>';
   const target=reworkTarget(node,nodes,run?.workflowSnapshot);
   const rework=target?`<button class="button ghost${size}" data-reject="${escapeHTML(runId)}" data-node="${escapeHTML(nodeId)}" data-target="${escapeHTML(target.id)}" data-target-name="${escapeHTML(target.name)}" data-i18n-data>${lfT('退回上游「'+escapeHTML(target.name)+'」并重跑后续','Send back to “'+escapeHTML(target.name)+'” and rerun downstream')}</button>`:'';
   const retryLabel=isScriptWorkflowNode(node)?'重试当前节点':'补充信息，重跑当前节点';
@@ -176,7 +177,8 @@ function approvalQuestionHTML(nr,run,node,nodeId=node?.id){
   const gate=nr?.gateResult;
   const requested=String(gate?.actionRequired||'').trim();
   const exhausted=turnsExhausted(nr);
-  const question=exhausted?lfT('是否重试当前节点？','Retry this step?'):requested;
+  const targets=suggestedReworkTargets(node,nr,run?.workflowSnapshot?.nodes);
+  const question=targets.length?lfT('确认退回返工并重跑下游？','Send back and rerun downstream steps?')+' '+targets.join('、'):exhausted?lfT('是否重试当前节点？','Retry this step?'):requested;
   const summary=String(gate?.summary||'').trim();
   const items=(gate?.findings||[]).map(f=>String(f.title||'').trim()).filter(Boolean);
   const why=!question&&!summary&&!items.length&&node?.type==='approval'?approvalWaitReason(run,node.id):'';
@@ -417,13 +419,13 @@ function bindApprovalReminders(){
   window.addEventListener('focus',()=>void checkApprovalReminders());
   setInterval(()=>void checkApprovalReminders(),60000);
 }
-function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,run=cachedRun(runId)){
+function humanDecisionPanelHTML(runId,nodeId,nr,node,nodes,run=cachedRun(runId),reviewFiles=''){
   if(run?.status==='queued')return '';
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(runId,node||{id:nodeId},nr,{run});
   const field=isScriptWorkflowNode(node)?'':humanContextFieldHTML(nr?.gateResult?.actionRequired||nr?.gateResult?.findings?.length||node?.taskPrompt);
   const buttons=waitingActionButtons(runId,nodeId,nr,node,nodes,run);
   const actions=!nodeDecisionBlock(run,nodeId)?(buttons?`${field}<div class="ap-buttons">${buttons}</div>${approvalActionScopeHTML(nr,node)}`:''):runReadOnlyHTML(run,nodeId);
-  return `<div class="human-decision" data-human-context-root>${approvalQuestionHTML(nr,run,node,nodeId)}${approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
+  return `<div class="human-decision" data-human-context-root>${approvalQuestionHTML(nr,run,node,nodeId)}${reviewFiles||approvalReviewLinksHTML(run,node)}${actions}${humanGateSectionsHTML(nr)}</div>`;
 }
 function failedNodeId(run){
   const nodes=run?.workflowSnapshot?.nodes||[];
@@ -656,6 +658,7 @@ function pausedRunPanelHTML(run,{advanced=false}={}){
   return `<div class="approval-callout paused-run-callout" data-human-context-root><div class="callout-head"><div class="callout-title-row"><span class="callout-badge human">运行已暂停</span><b class="callout-title">流程已暂停执行</b></div></div><div class="callout-content"><p class="callout-text" data-i18n-data>${detail}</p></div>${agentPaused?humanContextFieldHTML():''}<div class="ap-buttons"><button class="button primary" data-resume-paused="${escapeHTML(run.id)}">${resumeLabel}</button>${refreshRunSOPButtonHTML(run)}</div>${recovery}</div>`;
 }
 function approvalCalloutHTML(node,nr,nodes,run=state.activeRun){
+  if(typeof run==='string')run=state.activeRun?.id===run?state.activeRun:cachedRun(run);
   nodes=nodes||state.activeRun?.workflowSnapshot?.nodes||[];
   if(run&&!run.pauseRequested&&runRecoveryKind(nr))return failedNodeRecoveryCalloutHTML(run.id,node,nr,{run});
   const field=isScriptWorkflowNode(node)?'':humanContextFieldHTML(nr?.gateResult?.actionRequired||nr?.gateResult?.findings?.length||node?.taskPrompt);
@@ -806,7 +809,7 @@ function approvalSelectable(r){
   if(!r||r.status!=='waiting'||!runAcceptsApproval(r))return false;
   const nodeId=waitingNodeId(r),nr=r.nodes?.[nodeId];
   if(nodeDecisionBlock(r,nodeId))return false;
-  return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!runRecoveryKind(nr);
+  return !!nodeId&&nr?.status==='waiting_approval'&&!turnsExhausted(nr)&&!runRecoveryKind(nr)&&!suggestedReworkTargets(approvalNodeDef(r),nr,r.workflowSnapshot?.nodes).length;
 }
 function approvalSelectedRuns(items){
   const selection=approvalSelection();
@@ -1044,11 +1047,11 @@ function approvalCardHTML(r){
     ?`<button type="button" class="button ghost small" data-ap-chat="${escapeHTML(r.id)}" data-node="${escapeHTML(nodeId)}">AI 交互</button>`:'';
   const crSummary=r.__crSummary?`<div class="at-cr-summary"><span class="hui-badge" data-size="sm" data-tone="${r.__crSummary.openThreads?'warn':'success'}"><span class="hui-badge-label">未决线程 ×${r.__crSummary.openThreads}</span></span><span class="hui-badge" data-size="sm" data-tone="info"><span class="hui-badge-label">待确认修复 ×${r.__crSummary.fixedThreads}</span></span>${r.__crSummary.crossPasses?`<span class="hui-badge" data-size="sm" data-tone="accent"><span class="hui-badge-label">交叉审查 ×${r.__crSummary.crossPasses}</span></span>`:''}</div>`:'';
   const more=canDecideRun(r)?`<div class="ap-more"><button type="button" class="ap-more-toggle" data-ap-more title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${huiIcon('more-horizontal')}</button><div class="ap-more-menu" role="menu" hidden><button type="button" class="ap-menu-item danger" role="menuitem" data-cancel-run="${escapeHTML(r.id)}">${huiIcon('close')}<span>取消流程</span></button></div></div>`:'';
-  const decision=r.pauseRequested?(canDecideRun(r)?pausedRunPanelHTML(r):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],r)):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],r);
+  const decision=r.pauseRequested?(canDecideRun(r)?pausedRunPanelHTML(r):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],r)):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],r,approvalReviewFilesHTML(r,nodeId,artifacts));
   const overdue=approvalOverdue(r,nodeId);
   const noteKey=`${approvalKey(r.id,nodeId)}:${r.nodes?.[nodeId]?.attempt??0}:${r.pauseRequested?'paused':'waiting'}`;
   const stepName=workflowStepDisplayName(r.workflowSnapshot,node);
-  return `<div class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}" data-ap-context="${escapeHTML(approvalKey(r.id,nodeId))}"${nodeRun?` data-ap-attempt="${Number(nodeRun.attempt)||0}" data-ap-rework="${Number(nodeRun.reworkCount)||0}"`:''} data-ap-note-key="${escapeHTML(noteKey)}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b ${titleAttribute}>${escapeHTML(title)}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${approvalStepMetaHTML(r.pauseRequested,stepName)}${sep}<span${overdue?' class="approval-overdue"':''} data-i18n-data>${waitingForText(r,nodeId)}</span></div>${crSummary}</div><div class="ap-side">${sideButton}${reviewButton}${!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
+  return `<div class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}" data-ap-context="${escapeHTML(approvalKey(r.id,nodeId))}"${nodeRun?` data-ap-attempt="${Number(nodeRun.attempt)||0}" data-ap-rework="${Number(nodeRun.reworkCount)||0}"`:''} data-ap-note-key="${escapeHTML(noteKey)}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b ${titleAttribute}>${escapeHTML(title)}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${approvalStepMetaHTML(r.pauseRequested,stepName)}${sep}<span${overdue?' class="approval-overdue"':''} data-i18n-data>${approvalWaitHTML(r,nodeId)||waitingForText(r,nodeId)}</span></div>${crSummary}</div><div class="ap-side">${sideButton}${reviewButton}${!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
 }
 function closeApprovalMoreMenus(except){
   document.querySelectorAll('#approvalsView .ap-more.is-open').forEach(more=>{
@@ -1264,6 +1267,7 @@ async function renderApprovals(background=false){
   }
 
   host.innerHTML=renderedCards.join('')||`<div class="approval-empty"><div class="empty-box"><span class="ap-empty-icon">${huiIcon('check')}</span><b>没有需要你拍板的需求</b><p>流程停在人工确认节点时会出现在这里。</p></div></div>`;
+  if(!approvalWaitTimer&&activeViewName()==='approvals'&&host.querySelector('[data-ap-wait]'))approvalWaitTimer=setInterval(updateApprovalWaitTimes,15000);
   host.querySelectorAll('[data-ap-note-key]').forEach(card=>{
     const draft=drafts.get(card.dataset.apNoteKey);
     const field=card.querySelector('[data-human-context]');

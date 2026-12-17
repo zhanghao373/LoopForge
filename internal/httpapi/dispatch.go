@@ -228,12 +228,19 @@ const maxDispatchClarificationBytes = 16 << 10
 // clarification settled in a conversation; the issue does not store it, so
 // without it the run only sees the saved summary.
 func issueRunInput(issue domain.Issue, agreed string, languages ...locale.Language) (string, domain.ClarificationInput) {
+	return issueRunInputWithOverride(issue, agreed, "", languages...)
+}
+
+func issueRunInputWithOverride(issue domain.Issue, agreed, override string, languages ...locale.Language) (string, domain.ClarificationInput) {
 	lang := locale.Chinese
 	if len(languages) > 0 {
 		lang = languages[0]
 	}
 	description, embedded := splitClarificationDescription(issue.Description)
-	input := issue.Title + "\n\n" + description
+	input := strings.TrimSpace(override)
+	if input == "" {
+		input = issue.Title + "\n\n" + description
+	}
 	if block := issue.IdentityBlockFor(lang); block != "" {
 		input += "\n\n" + block
 	}
@@ -293,10 +300,7 @@ func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
 	}
 	project, workflowID, repositories := plan.project, plan.workflowID, plan.repositories
 	scheduled := plan.execution.ScheduleJobID != ""
-	input, clarification := issueRunInput(issue, req.Clarification, locale.Language(req.Language))
-	if requested := strings.TrimSpace(req.Input); requested != "" {
-		input = requested
-	}
+	input, clarification := issueRunInputWithOverride(issue, req.Clarification, req.Input, locale.Language(req.Language))
 	// Assign workspace directories before building the prompt so the Agent
 	// sees the real per-repository directories. The engine re-assigns the
 	// same values.

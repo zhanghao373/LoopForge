@@ -4176,10 +4176,9 @@ function downloadArtifactFile(url,artifact){
   a.click();
   a.remove();
 }
-async function previewArtifact(run,artifactId,opener){
+async function previewArtifact(run,artifactId,opener,reviewNode=''){
   const artifact=(run.artifacts||[]).find(a=>a.id===artifactId);
   if(!artifact)return;
-  const artifactURL=`/api/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(artifactId)}`;
   const host=$('#artifactPreview');
   const url=runArtifactURL(run.id,artifactId);
   const declaredHtml=isHTMLArtifact(artifact);
@@ -4209,17 +4208,27 @@ async function previewArtifact(run,artifactId,opener){
     };
     if((artifact.size||0)>ARTIFACT_PREVIEW_MAX_BYTES){renderDownloadOnly('文件超过 5 MiB，请下载后查看。');return}
     if(artifactHasBinaryType(artifact)){renderDownloadOnly('此类型请下载后查看。');return}
-    const res=await fetch(url,{signal});
-    if(!res.ok){
-      const details=res.headers?.get('content-type')?.includes('application/json')?await res.json().catch(()=>null):null;
-      const reason=({
-        401:lfT('登录已失效，请重新登录后重试。','Sign in again, then retry.'),
-        403:lfT('当前账号没有查看这个交付物的权限。','Your account does not have permission to view the deliverable.'),
-        404:lfT('找不到这个交付物，请刷新运行记录。','The deliverable could not be found. Refresh the run record.')
-      })[res.status];
-      throw new Error(String(details?.error||reason||`HTTP ${res.status}`));
+    let content='',sha=artifact.sha256,size=artifact.size,reviewPath='';
+    if(reviewNode&&artifact.mediaType?.startsWith('text/')){
+      const query=new URLSearchParams({nodeId:reviewNode,artifactId});
+      const file=await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/review-artifact?${query}`);
+      if(file.path)({path:reviewPath,content,sha256:sha,size}=file);
     }
-    const content=await res.text();
+    if(signal.aborted)return;
+    if(!reviewPath){
+      const res=await fetch(url,{signal});
+      if(!res.ok){
+        const details=res.headers?.get('content-type')?.includes('application/json')?await res.json().catch(()=>null):null;
+        const reason=({
+          401:lfT('登录已失效，请重新登录后重试。','Sign in again, then retry.'),
+          403:lfT('当前账号没有查看这个交付物的权限。','Your account does not have permission to view the deliverable.'),
+          404:lfT('找不到这个交付物，请刷新运行记录。','The deliverable could not be found. Refresh the run record.')
+        })[res.status];
+        throw new Error(String(details?.error||reason||`HTTP ${res.status}`));
+      }
+      content=await res.text();
+    }
+    const reviewVersion=reviewPath.startsWith('review-artifacts/')?'待迁移的旧审核稿':'工作区产物';
     if(signal.aborted)return;
     if(artifactLooksBinary(content)){renderDownloadOnly('无法按文本显示，请下载后查看。');return}
     const isHtml=declaredHtml||isHTMLArtifact(artifact, content);
@@ -4262,12 +4271,13 @@ async function previewArtifact(run,artifactId,opener){
             ${modeSwitchHTML}
             ${vpSwitchHTML}
             <div class="artifact-evidence-badges">
+              ${reviewPath?'<span>'+reviewVersion+'</span>':''}
               <span>SHA-256: <code>${escapeHTML((sha||'—').slice(0, 16))}…</code></span>
               <span>${Math.max(1, Math.ceil((size||0)/1024))} KB</span>
             </div>
           </div>
           <div class="artifact-toolbar-right">
-            ${isImage?'':'<button type="button" class="button ghost small" data-copy-artifact>📋 复制内容</button>'}
+            <button type="button" class="button ghost small" data-copy-artifact>📋 复制内容</button>
             <button type="button" class="button ghost small" data-download-artifact>⬇ 下载文件</button>
           </div>
         </div>
@@ -4278,11 +4288,11 @@ async function previewArtifact(run,artifactId,opener){
         const frame=host.querySelector('[data-artifact-html]');
         if(frame){
           if(typeof mountSandboxedHtmlFrame==='function'){
-            mountSandboxedHtmlFrame(frame, declaredHtml?{url}:{source:content});
+            mountSandboxedHtmlFrame(frame, declaredHtml&&!reviewPath?{url}:{source:content});
           }else{
             frame.setAttribute('sandbox', declaredHtml?'allow-scripts allow-forms':'allow-scripts');
             frame.setAttribute('referrerpolicy', 'no-referrer');
-            frame.src=declaredHtml?url:'/chatbot/preview.html';
+            frame.src=declaredHtml&&!reviewPath?url:'/chatbot/preview.html';
           }
           bindDesignReference(frame,host.querySelector('.artifact-toolbar-right'));
         }
@@ -4322,7 +4332,7 @@ async function previewArtifact(run,artifactId,opener){
   }catch(e){
     if(signal.aborted)return;
     host.innerHTML=`<div class="empty-properties"><b>${lfT('交付物加载失败','Could not load deliverable')}</b><p>${escapeHTML(e.message)}</p><button type="button" class="button ghost small" data-retry-artifact>${lfT('重试','Retry')}</button></div>`;
-    host.querySelector('[data-retry-artifact]').onclick=()=>previewArtifact(run,artifactId,opener);
+    host.querySelector('[data-retry-artifact]').onclick=()=>previewArtifact(run,artifactId,opener,reviewNode);
   }
 }
 async function runAction(id,action,body){
@@ -4397,9 +4407,7 @@ async function deleteRun(id){
 }
 
 function closeArtifactPreview(){
-  $('#artifactModal').classList.remove('open');
-  if(artifactPreviewOrigin?.isConnected)artifactPreviewOrigin.focus();
-  artifactPreviewOrigin=null;
+  $('#artifactModal').close();
 }
 
 
