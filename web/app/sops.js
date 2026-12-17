@@ -105,6 +105,10 @@ function sopRunRequirements(w){
       rows.push({key:'run-a2a',label:'A2A Agent',ok:state.data?.executors?.some(e=>e.id==='a2a'),hint:'A2A 地址和凭据由平台配置。'});
       continue;
     }
+    if(kind==='codex'&&user.codexSandboxConfigured&&w?.sandboxProfileId==='generic-docker'){
+      rows.push({key:'run-codex-sandbox',label:'Codex 沙箱登录',ok:true,hint:'选择平台 Docker 沙箱使用 ChatGPT。'});
+      continue;
+    }
     if(kind==='codex'&&(personal||(w?.tags||[]).includes('personal-sop'))&&!user.codexApiKeyConfigured){
       rows.push({key:'run-codex-runner',label:'Codex 执行机器',ok:!!state.defaultRunnerId,hint:'在设置中连接本机，选用本机 Codex 登录。'});
       continue;

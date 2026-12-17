@@ -351,7 +351,8 @@ export default function App() {
     [theme, setTheme] = useState(() => readThemePreference(localStorage)),
     [environmentVisibility, setEnvironmentVisibility] = useState(() => readJSON(environmentVisibilityKey, {}));
   const environmentPreferenceOwner = String(chat.user?.id || "guest");
-  const showEnvironmentPicker = environmentVisibility[environmentPreferenceOwner] === true;
+  const showEnvironmentPicker = environmentVisibility[environmentPreferenceOwner] ??
+    ((chat.localMode || chat.platformCodex) && chat.executor === "codex");
   function changeEnvironmentVisibility(visible) {
     const next = { ...readJSON(environmentVisibilityKey, {}), [environmentPreferenceOwner]: visible };
     setEnvironmentVisibility(next);
@@ -1297,7 +1298,7 @@ export default function App() {
           ) : null}
           {chat.session ? (
             <>
-              {conversationStarted ? (
+              {conversationStarted && !chat.platformCodex ? (
                 <LocalSourcePicker
                   chat={chat}
                   boundPath={workspaceChanges.localSourcePath}
@@ -1913,7 +1914,7 @@ export default function App() {
                 {!conversationStarted ? (
                 <div className="composer-context">
                   <ExecutionMachinePicker chat={chat} onManage={() => navigate("runners")} />
-                  {chat.localMode ? (
+                  {chat.localMode && !chat.platformCodex ? (
                     <>
                       <ChevronRightSmall />
                       <LocalSourcePicker chat={chat} boundPath={workspaceChanges.localSourcePath} />
@@ -2517,14 +2518,14 @@ export default function App() {
             </>
           ) : dialog.type === "advanced" ? (
             <>
-              <p className="muted">默认自动使用项目配置的环境，无需选择。以下设置只影响你的界面。</p>
+              <p className="muted">运行环境决定工作区使用哪个沙箱。以下设置只影响你的界面。</p>
               <label className="settings-row">
                 <span>显示运行环境选择</span>
                 <HarnessSelect
                   ariaLabel="高级环境选项"
                   value={showEnvironmentPicker ? "show" : "hide"}
                   onChange={(e) => changeEnvironmentVisibility(e.target.value === "show")}
-                  options={[{ value: "hide", label: "隐藏（默认）" }, { value: "show", label: "显示" }]}
+                  options={[{ value: "hide", label: "隐藏" }, { value: "show", label: "显示" }]}
                 />
               </label>
               <p className="muted">开启后，可在项目旁调整对话的运行环境。隐藏入口不会改变已选环境或已有工作区。</p>

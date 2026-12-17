@@ -111,6 +111,14 @@ func bindCommand(sandbox Sandbox, workspace string, command CommandSpec, credent
 			}
 			bound.Argv = BindMCPCallArgv(sandbox, bound.Argv)
 		case BindCodex:
+			if credentials.CodexSandboxUser > 0 {
+				if command.Provider != "codex" || sandboxDriver(sandbox) != "docker" || len(command.Argv) < 2 {
+					return CommandSpec{}, fmt.Errorf("请为 Codex 沙箱登录选择平台 Docker 隔离沙箱")
+				}
+				bound.codexSandboxUser = credentials.CodexSandboxUser
+				bound.Argv = append([]string{command.Argv[0], "-c", `cli_auth_credentials_store="file"`, "-c", `model_provider="openai"`}, command.Argv[1:]...)
+				continue
+			}
 			bound.environment["CODEX_API_KEY"] = strings.TrimSpace(credentials.Codex.APIKey)
 			if bound.environment["CODEX_API_KEY"] == "" {
 				return CommandSpec{}, fmt.Errorf("需求责任人未配置 Codex API Key，请在个人配置中配置")

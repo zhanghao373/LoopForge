@@ -226,8 +226,9 @@ async function loadSOPLaunchOptions(keepSelection=false){
     switchSOPLaunchSourceRunner(machine.value);
     const cloud=$('#sopLaunchEnvironment').options[1];
     cloud.disabled=!!options.cloud.error;
-    cloud.textContent=cloud.disabled?'云端（暂不可用）':'云端';
+    cloud.textContent=cloud.disabled?'云端（暂不可用）':options.cloud.auth?.codex==='sandbox_login'?'平台 Docker 沙箱':'云端';
     if(cloud.disabled)$('#sopLaunchEnvironment').value='runner';
+    else if(!options.runners.length)$('#sopLaunchEnvironment').value='cloud';
     paintSOPLaunchSources(!keepSelection,previousSource);
     paintSOPLaunch();
   }catch(error){
@@ -344,7 +345,7 @@ function paintSOPLaunch(){
   $('#sopLaunchSummary').textContent=[runner?.name||'未连接本机 Runner',sandboxLabel,sourceLabel,cliNames.join(' / ')].filter(Boolean).join(' · ');
   $('#sopLaunchCLIList').textContent=clis.map(item=>{
     const auth=runner?.auth?.[item.provider];
-    return item.node+' '+item.name+(auth==='local'?'（本机登录）':auth==='personal'?'（个人 Key）':'');
+    return item.node+' '+item.name+(auth==='sandbox_login'?'（沙箱 ChatGPT）':auth==='local'?'（本机登录）':auth==='personal'?'（个人 Key）':'');
   }).join('、')||'此 SOP 只运行脚本或人工确认。';
   let error=runner?.error||(!runner?'请在「执行机器」接入你的 Mac 并设为默认':'');
   if(!error&&(directory&&!paths.length||launchOptions.requiresSource&&!source.value))error='请选择本次使用的代码来源';

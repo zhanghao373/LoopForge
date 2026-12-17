@@ -195,7 +195,8 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		c.JSON(400, gin.H{"error": authErr.Error()})
 		return
 	}
-	user, model, refusal := h.assistantTurnUser(stored, req.Model, localLogin)
+	loginForModel := assistantLoginForModel(stored, req.Model, req.ExecutionTarget, localLogin)
+	user, model, refusal := h.assistantTurnUser(stored, req.Model, loginForModel)
 	if refusal != "" {
 		c.JSON(400, gin.H{"error": refusal})
 		return
@@ -210,7 +211,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 	if catalogEngine == assistantEngineCodeBuddy {
 		catalog = h.chatCatalog(c.Request.Context(), user)
 	}
-	req.Model = assistantAllowedUserModel(req.Model, catalog, user, localLogin)
+	req.Model = assistantAllowedUserModel(req.Model, catalog, user, loginForModel)
 	cliEngine, _ := assistantModelEngine(req.Model)
 	req.Executor = cliEngine
 	if err := validateAssistantEffort(user, req.Model, req.Effort); err != nil {
@@ -1646,6 +1647,9 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 		authRejected = authRejected || assistantLocalAuthFailureText(err.Error()) || assistantLocalAuthFailureText(strings.Join(stderrTail, "\n"))
 	}
 	if engine != assistantEngineCodeBuddy && ctx.Err() == nil && strings.TrimSpace(final) == "" && authRejected {
+		if req.Workspace && !req.LocalLogin && hasCodexSandbox(user, engine) {
+			return "", sessionID, fmt.Errorf("Codex 沙箱授权失败，请在个人凭证中退出并重新登录 ChatGPT")
+		}
 		return "", sessionID, assistantCredentialError{engine: engine, localLogin: req.LocalLogin}
 	}
 	if credentialRejected && strings.TrimSpace(final) == "" && err == nil && ctx.Err() == nil {

@@ -105,7 +105,8 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 		c.JSON(400, gin.H{"error": authErr.Error()})
 		return
 	}
-	user, model, refusal := h.assistantTurnUser(stored, req.Model, localLogin)
+	loginForModel := assistantLoginForModel(stored, req.Model, req.ExecutionTarget, localLogin)
+	user, model, refusal := h.assistantTurnUser(stored, req.Model, loginForModel)
 	if refusal != "" {
 		c.JSON(400, gin.H{"error": refusal})
 		return
@@ -116,7 +117,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 	if catalogEngine == assistantEngineCodeBuddy {
 		catalog = h.chatCatalog(c.Request.Context(), user)
 	}
-	req.Model = assistantAllowedUserModel(req.Model, catalog, user, localLogin)
+	req.Model = assistantAllowedUserModel(req.Model, catalog, user, loginForModel)
 	cliEngine, _ := assistantModelEngine(req.Model)
 	req.Executor = cliEngine
 	if err := validateAssistantEffort(user, req.Model, req.Effort); err != nil {
@@ -502,7 +503,8 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 		c.JSON(400, gin.H{"error": authErr.Error()})
 		return
 	}
-	user, model, refusal := h.assistantTurnUser(stored, model, localLogin)
+	loginForModel := assistantLoginForModel(stored, model, session.ExecutionTarget, localLogin)
+	user, model, refusal := h.assistantTurnUser(stored, model, loginForModel)
 	if refusal != "" {
 		c.JSON(400, gin.H{"error": refusal})
 		return
@@ -511,7 +513,7 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 		c.JSON(409, gin.H{"error": refusal})
 		return
 	}
-	model = assistantAllowedUserModel(model, h.chatCatalog(c.Request.Context(), user), user, localLogin)
+	model = assistantAllowedUserModel(model, h.chatCatalog(c.Request.Context(), user), user, loginForModel)
 	if err := validateAssistantEffort(user, model, body.Effort); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return

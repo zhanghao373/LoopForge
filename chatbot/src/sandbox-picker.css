@@ -67,3 +67,15 @@
     display: none;
   }
 }
+
+.composer-context > .menu-anchor.sandbox-context {
+  flex-shrink: 1;
+  min-width: 90px;
+}
+@container (max-width: 600px) {
+  .composer-column .composer-stack > .composer-context:has(.sandbox-context) {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: 2px;
+  }
+}

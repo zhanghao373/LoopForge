@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"agentflow/internal/codexlogin"
 	"agentflow/internal/config"
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"bufio"
 	"context"
@@ -220,6 +222,14 @@ func (h *assistantHandlers) conversationExecutor(s *AgentToolSession, root strin
 		command = runtime.WithCommandEnvironment(command, map[string]string{"AGENTFLOW_NATIVE_APPROVAL_URL": agentToolMCPURL(s.Token)})
 		if s.RuntimeMode == domain.AssistantModeWorkspace {
 			command, credentials = h.bindWorkspaceGit(ctx, s, command, credentials)
+		}
+		if command.Provider == "codex" && s.ExecutionRunnerID == "" && codexlogin.Available(s.UserID) {
+			if request.Sandbox != nil && request.Sandbox.Profile.ID == repo.GenericDockerSandboxID && request.Sandbox.Profile.Driver == domain.SandboxDriverDocker {
+				credentials.CodexSandboxUser = s.UserID
+				credentials.Codex = runtime.ProviderCredential{}
+			} else if credentials.Codex.APIKey == "" {
+				return "", fmt.Errorf("请新建对话并选择平台的 Docker 隔离沙箱使用 ChatGPT 登录")
+			}
 		}
 		if s.localLogin {
 			// Local credentials are sourced by the runner. Keep only Cursor's

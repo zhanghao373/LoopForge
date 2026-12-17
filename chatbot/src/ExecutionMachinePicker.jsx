@@ -35,7 +35,8 @@ export default function ExecutionMachinePicker({ chat, onManage }) {
       : "";
   const known = locked ? !!execution : chat.machinesReady;
   const loadError = locked ? "" : chat.machineError;
-  const platformLabel = chat.localMode ? "本地平台容器" : "LoopForge 云端";
+  const sandboxLogin = chat.executor === "codex" && chat.platformLogin;
+  const platformLabel = sandboxLogin ? "平台沙箱 · ChatGPT" : chat.localMode ? "本地平台容器" : "LoopForge 云端";
   const label = !known
     ? loadError
       ? "执行机器加载失败"
@@ -73,7 +74,7 @@ export default function ExecutionMachinePicker({ chat, onManage }) {
           description:
             chat.cloudPool?.configured && !chat.cloudPool.online
               ? "暂无在线机器"
-              : "平台自动分配",
+              : sandboxLogin ? "无需连接本机" : "平台自动分配",
         },
         ...(chat.machines || []).map((row) => ({
           id: row.id,

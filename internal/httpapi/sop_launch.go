@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"agentflow/internal/codexlogin"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
@@ -90,7 +92,7 @@ func (h *runsHandlers) sopLaunchOptions(c *gin.Context) {
 			out.Runners = append(out.Runners, launchRunnerStatus(runner, user, items, true))
 		}
 	}
-	out.Cloud = h.cloudLaunchStatus(project.ID, user, items)
+	out.Cloud = h.cloudLaunchStatus(project.ID, user, wf, items)
 	c.JSON(http.StatusOK, out)
 }
 
@@ -156,7 +158,22 @@ func launchRunnerStatus(runner domain.Runner, user domain.User, items []engine.S
 	return out
 }
 
-func (h *runsHandlers) cloudLaunchStatus(projectID string, user domain.User, items []engine.SOPLaunchCLI) sopLaunchRunner {
+func (h *runsHandlers) cloudLaunchStatus(projectID string, user domain.User, wf domain.WorkflowDefinition, items []engine.SOPLaunchCLI) sopLaunchRunner {
+	if wf.SandboxProfileID == repo.GenericDockerSandboxID && codexlogin.Available(user.ID) {
+		codexOnly := false
+		for _, item := range items {
+			if item.Provider == "terminal" {
+				continue
+			}
+			codexOnly = item.Provider == "codex"
+			if !codexOnly {
+				break
+			}
+		}
+		if runner, err := h.engine.ConversationCloudRunner(projectID); codexOnly && err == nil && runner == "" {
+			return sopLaunchRunner{Name: "平台 Docker 沙箱", Auth: map[string]string{"codex": "sandbox_login"}}
+		}
+	}
 	out := sopLaunchRunner{Name: "云端执行池", Error: "项目暂无在线的云端执行机器"}
 	for _, runner := range h.engine.SOPLaunchCloudRunners(projectID) {
 		out = launchRunnerStatus(runner, user, items, false)
@@ -310,9 +327,13 @@ func (h *runsHandlers) resolveSOPLaunch(ctx context.Context, requested sopLaunch
 		if len(paths) != 0 || requested.RunnerID != "" {
 			return result, fmt.Errorf("云端运行通过执行池分配，只接受可访问的 Git 仓库")
 		}
-		status := h.cloudLaunchStatus(projectID, user, items)
+		status := h.cloudLaunchStatus(projectID, user, workflow, items)
 		if status.Error != "" {
 			return result, fmt.Errorf("%s", status.Error)
+		}
+		if status.ID == "" && status.Auth["codex"] == "sandbox_login" {
+			result.ExecutionMode = domain.ExecutionModeCloud
+			return result, nil
 		}
 		result.ExecutionRunnerID, result.ExecutionPool = status.ID, domain.ExecutionModeCloud
 	default:

@@ -30,7 +30,7 @@ import {
 // Main Bot can run on any configured agent CLI; CodeBuddy stays the default.
 export const EXECUTORS = [
   { id: "codebuddy", icon: "sparkles", label: "CodeBuddy", detail: "使用 CodeBuddy 模型与个人 API Key。" },
-  { id: "codex", icon: "terminal", label: "Codex", detail: "使用 Codex CLI 与个人 Codex API Key。" },
+  { id: "codex", icon: "terminal", label: "Codex", detail: "使用 Codex CLI，支持平台沙箱 ChatGPT 登录、个人 Key 或本机登录。" },
   { id: "claude-code", icon: "brain", label: "Claude Code", detail: "使用 Claude Code CLI 与个人 Claude Code API Key。" },
   { id: "opencode", icon: "terminal", label: "OpenCode", detail: "使用 OpenCode 与个人 API Key。" },
   { id: "cursor", icon: "terminal", label: "Cursor", detail: "使用 Cursor CLI（支持本机登录或个人 API Key）。" },
@@ -139,6 +139,12 @@ export function useChat() {
     bindExecutionMachine,
     session?.executionTarget,
   );
+  const platformLogin = !!user?.codexSandboxConfigured && !executionMachines.cloudPool?.configured;
+  const useCodexWorkspace = (engine, draft) => engine === "codex" && platformLogin &&
+    !(executionLocked(draft) ? draft.executionTarget?.runnerId : executionMachines.defaultRunnerId) &&
+    !draft?.shared && !draft?.runId && !draft?.taskId &&
+    (!draft || draft.sandboxProfileId === "generic-docker");
+  const platformCodex = useCodexWorkspace(executor, session);
   const currentId = useRef(activeId),
     sessionRef = useRef(session),
     projectRef = useRef(projectId),
@@ -889,6 +895,11 @@ export function useChat() {
       const effectiveProjectId =
         projectRef.current ||
         (localMode && (projects || []).some((p) => p.id === "local-sop") ? "local-sop" : "");
+      const usePlatform = useCodexWorkspace(turnExecutor, s);
+      if (usePlatform && !effectiveProjectId && !s?.projectId) {
+        setError("请先选择使用平台沙箱的项目。");
+        return false;
+      }
       if (!s) {
         const id = newId();
         s = await write(
@@ -897,7 +908,7 @@ export function useChat() {
             id,
             projectId: effectiveProjectId,
             issueId: draftIssueId,
-            sandboxProfileId,
+            sandboxProfileId: usePlatform ? "generic-docker" : sandboxProfileId,
             executionTarget: {pool: executionMachines.defaultRunnerId ? "runner" : "cloud", runnerId: executionMachines.defaultRunnerId || ""},
             model: turnModel,
             effort: turnEffort,
@@ -912,7 +923,14 @@ export function useChat() {
         setActiveId(id);
         changeURL(id);
       }
-      if (localMode && localSourcePath && !s.workspaceRunId && !s.runId) {
+      // Bind an explicitly chosen sandbox before the first generation, even
+      // when the user wants an empty workspace without a local checkout.
+      const openSandbox = s.sandboxProfileId && !s.shared &&
+        (executionLocked(s) ? s.executionTarget?.runnerId : executionMachines.defaultRunnerId);
+      if (usePlatform && !s.workspaceRunId && !s.runId && !executionLocked(s)) {
+        s = await write(`${sessionPath(s.id)}/codex-workspace`, {});
+        setSession(s);
+      } else if (!usePlatform && localMode && (localSourcePath || openSandbox) && !s.workspaceRunId && !s.runId) {
         s = await write(`${sessionPath(s.id)}/local-workspace`, {
           sourcePath: localSourcePath,
           projectId: s.projectId || effectiveProjectId,
@@ -1349,7 +1367,9 @@ export function useChat() {
     linkIssue,
     projects,
     sandboxes,
-    sandboxProfileId: activeId ? session?.sandboxProfileId || "" : sandboxProfileId,
+    platformCodex,
+    platformLogin,
+    sandboxProfileId: platformCodex ? "generic-docker" : activeId ? session?.sandboxProfileId || "" : sandboxProfileId,
     sandboxLocked: !!session?.runId,
     sandboxBusy,
     workspaceSandbox,

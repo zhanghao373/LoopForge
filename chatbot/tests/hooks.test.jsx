@@ -169,6 +169,52 @@ describe("conversation hooks", () => {
     }
   });
 
+  test("platform ChatGPT login ignores saved Mac source and binds private Docker before generation", async () => {
+    history.replaceState({}, "", "/?projectId=p1");
+    localStorage.setItem("agentflow.chat.localSourcePath", "/Users/dev/old");
+    const original = apiMock.getMockImplementation();
+    apiMock.mockImplementation(async (path, options) => {
+      if (path === "/api/users") return [{id: 1, codexSandboxConfigured: true}];
+      if (path === "/api/assistant/models") return {personalExecutors: true, engines: [{id:"codex"}], models: []};
+      return original(path, options);
+    });
+    try {
+      const { result } = renderHook(() => useChat());
+      await waitFor(() => expect(result.current.machinesReady).toBe(true));
+      await act(() => result.current.selectProject("p1"));
+      await act(() => result.current.selectMachine(""));
+      expect(result.current.platformCodex).toBe(true);
+      await act(() => result.current.send({text:"你好"}));
+      expect(writeMock.mock.calls.map(([path])=>path)).toEqual(["/api/assistant/sessions/new-session",
+        "/api/assistant/sessions/new-session/codex-workspace", "/api/assistant/generations"]);
+      expect(writeMock.mock.calls[0][1]).toMatchObject({sandboxProfileId:"generic-docker",executionTarget:{pool:"cloud",runnerId:""}});
+      expect(JSON.stringify(writeMock.mock.calls)).not.toContain("/Users/dev/old");
+    } finally {
+      localStorage.removeItem("agentflow.chat.localSourcePath");
+      apiMock.mockImplementation(original);
+    }
+  });
+
+  test("opens the selected local Codex sandbox before sending without a directory", async () => {
+    history.replaceState({}, "", "/?projectId=p1");
+    const original = apiMock.getMockImplementation();
+    apiMock.mockImplementation(async (path, options) => path === "/api/assistant/models"
+      ? { personalExecutors: true, engines: [{id:"codex"}], models: [] }
+      : original(path, options));
+    try {
+      const { result } = renderHook(() => useChat());
+      await waitFor(() => expect(result.current.machinesReady).toBe(true));
+      await act(() => result.current.selectMachine("mac"));
+      await act(() => result.current.selectSandbox("generic-docker"));
+      await act(() => result.current.send({ text: "你好" }));
+      const paths = writeMock.mock.calls.map(([path]) => path);
+      expect(paths).toEqual(["/api/assistant/sessions/new-session",
+        "/api/assistant/sessions/new-session/local-workspace", "/api/assistant/generations"]);
+      expect(writeMock.mock.calls[1][1]).toMatchObject({sourcePath:"", runnerId:"mac"});
+      expect(writeMock.mock.calls[2][1].executor).toBe("codex");
+    } finally { apiMock.mockImplementation(original); }
+  });
+
   test("persists the draft sandbox selection when creating a conversation", async () => {
     history.replaceState({}, "", "/?projectId=p1");
     const { result } = renderHook(() => useChat());

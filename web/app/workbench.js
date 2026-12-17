@@ -599,6 +599,7 @@ function credentialFilterHTML(user){
 }
 function credentialPanelHTML(user){
   return `<header class="credential-section-head"><div><h2>个人凭证</h2><p>SOP 使用需求责任人（未指定时为项目 Owner）的个人凭证，保存后对下一次任务生效。</p></div><button type="button" class="credential-btn primary credential-ink" id="credentialAddButton" data-credential-add><span class="credential-turn">${credentialGlyph('plus',15)}</span><span>添加凭证</span></button></header>
+    <div data-codex-login hidden></div>
     <div class="credential-progress">${credentialProgressHTML(user)}</div>
     <div class="credential-toolbar"><div class="credential-filter" role="tablist" aria-label="筛选凭证">${credentialFilterHTML(user)}</div></div>
     <div class="credential-list">${CREDENTIAL_GROUPS.map(group=>credentialGroupHTML(group,user)).join('')}</div>`;
@@ -615,10 +616,58 @@ function applyCredentialFilter(panel,user){
     empty.textContent=filter==='configured'?'这一组还没有配置凭证':'这一组已全部配置';
   });
 }
+function hydrateCodexLogin(box,user){
+  if(!box||!box.isConnected)return;
+  let timer;
+  async function update(method='GET'){
+    clearTimeout(timer);
+    if(!box.isConnected)return;
+    const button=box.querySelector('button');
+    if(button)button.disabled=true;
+    let data;
+    try{
+      data=await api('/api/auth/codex-sandbox',{method,silent:true});
+    }catch{
+      data={status:'unavailable'};
+    }
+    if(!box.isConnected)return;
+    const {status,challenge}=data;
+    if(status==='disabled'){box.hidden=true;return}
+    const connected=status==='connected',pending=['pending','starting'].includes(status);
+    if(status!=='unavailable'&&!!user.codexSandboxConfigured!==connected){
+      user.codexSandboxConfigured=connected;
+      notifyCredentialsChanged();
+    }
+    const messages={
+      connected:'已连接 ChatGPT。新建 Codex 对话时选择「平台沙箱 · ChatGPT」，无需连接本机。',
+      signed_out:'通过 ChatGPT 订阅使用平台 Docker 沙箱，授权保存在平台。请仅运行可信代码。',
+      starting:'正在申请设备码…',
+      pending:'打开 OpenAI 授权页，输入下方设备码。请勿将设备码分享给他人。',
+      failed:'未完成授权。请检查 ChatGPT 安全设置中的设备码登录权限后重试。',
+      unavailable:'暂时无法查询登录状态，请重试。'
+    };
+    const action=connected?'退出登录':pending?'取消授权':status==='unavailable'?'重试':'登录 ChatGPT';
+    box.innerHTML=`<section class="credential-section-head"><div><h3>Codex 沙箱登录</h3><p aria-live="polite">${messages[status]||messages.unavailable}</p></div><button type="button" class="credential-btn ${connected||pending?'secondary':'primary'} credential-ink">${action}</button></section>`;
+    box.hidden=false;
+    if(status==='pending'&&challenge){
+      const line=box.querySelector('p'),code=document.createElement('strong'),link=document.createElement('a');
+      code.textContent=challenge.userCode;
+      link.href=challenge.verificationUrl;
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      link.textContent='打开 OpenAI 授权页 ↗';
+      line.append(document.createElement('br'),code,'　',link);
+    }
+    box.querySelector('button').onclick=()=>update(connected||pending?'DELETE':status==='unavailable'?'GET':'POST');
+    if(pending)timer=setTimeout(()=>update(),2000);
+  }
+  void update();
+}
 function renderCredentialPanel(){
   const panel=$('#credentialPanel');if(!panel)return;
   const user=credentialUser();
   panel.innerHTML=credentialPanelHTML(user);
+  hydrateCodexLogin(panel.querySelector('[data-codex-login]'),user);
   if(typeof hydrateGitHubConnections==='function')hydrateGitHubConnections(panel);
   applyCredentialFilter(panel,user);
   hydrateCredentialIcons(panel);

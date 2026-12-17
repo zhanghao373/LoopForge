@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"agentflow/internal/codexlogin"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,12 +18,24 @@ type usersHandlers struct {
 	*deps
 }
 
+func (d *deps) publicUsers(c *gin.Context, users []domain.User) []domain.User {
+	out := domain.PublicUsers(users)
+	if actor, ok := d.requestUser(c.Request, true); ok && actor != nil && !actor.IsGuest {
+		for i := range out {
+			if out[i].ID == actor.ID {
+				out[i].CodexSandboxConfigured = codexlogin.Available(actor.ID)
+			}
+		}
+	}
+	return out
+}
+
 func (h *usersHandlers) users(c *gin.Context) {
 	if h.repo == nil {
 		c.JSON(http.StatusOK, []domain.User{})
 		return
 	}
-	c.JSON(http.StatusOK, domain.PublicUsers(h.repo.Users()))
+	c.JSON(http.StatusOK, h.publicUsers(c, h.repo.Users()))
 }
 
 func (h *usersHandlers) user(c *gin.Context) {

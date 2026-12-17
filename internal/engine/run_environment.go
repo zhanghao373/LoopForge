@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/codexlogin"
 	"context"
 	"errors"
 	"fmt"
@@ -235,6 +236,10 @@ func (e *Engine) resolveRunCredentials(run domain.Run) runtime.RunCredentials {
 	credentials.GitUserEmail = identity.email
 	if user, ok := e.repo.User(userID); ok {
 		credentials.Codex = runtime.ProviderCredential{APIKey: user.CodexAPIKey, BaseURL: user.CodexBaseURL}
+		if run.ExecutionContext.ExecutionMode == domain.ExecutionModeCloud && run.ExecutionContext.ExecutionRunnerID == "" && run.ExecutionContext.ExecutionPool == "" && run.WorkflowSnapshot.SandboxProfileID == repo.GenericDockerSandboxID && codexlogin.Available(userID) {
+			credentials.CodexSandboxUser = userID
+			credentials.Codex = runtime.ProviderCredential{}
+		}
 		credentials.ClaudeCode = runtime.ProviderCredential{APIKey: user.ClaudeCodeAPIKey, BaseURL: user.ClaudeCodeBaseURL}
 		credentials.AgentCLI = runtime.AgentCLIUserCredentials(user)
 	}

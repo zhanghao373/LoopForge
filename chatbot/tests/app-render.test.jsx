@@ -159,6 +159,32 @@ describe("App", () => {
     }
   });
 
+  test("offers Docker and native workspaces directly in local Codex chat", async () => {
+    const previous = { ...chat };
+    const selectSandbox = vi.fn();
+    Object.assign(chat, { projectId: "p1", localMode: true, executor: "codex",
+      defaultRunnerId: "mac", sandboxProfileId: "", selectSandbox, sandboxes: [
+        { id: "generic-docker", name: "Docker 隔离沙箱", driver: "docker", shared: true },
+        { id: "native", name: "原生沙箱", driver: "native", projectId: "p1" },
+      ] });
+    let view;
+    try {
+      view = render(<App />);
+      const user = userEvent.setup();
+      const picker = screen.getByRole("button", { name: "运行环境：选择沙箱" });
+      picker.getBoundingClientRect = () => ({top:500,bottom:528,left:200,right:450,width:250,height:28});
+      expect(picker.closest(".composer-context")).toBeInTheDocument();
+      await user.click(picker);
+      expect(screen.getByRole("option", { name: /^原生沙箱/ })).toBeInTheDocument();
+      await user.click(screen.getByRole("option", { name: /Docker 隔离沙箱/ }));
+      expect(selectSandbox).toHaveBeenCalledWith("generic-docker");
+    } finally {
+      view?.unmount();
+      for (const key of Object.keys(chat)) if (!(key in previous)) delete chat[key];
+      Object.assign(chat, previous);
+    }
+  });
+
   test("hides environments by default and remembers each user's advanced preference", async () => {
     const previous = { ...chat };
     const selectSandbox = vi.fn();

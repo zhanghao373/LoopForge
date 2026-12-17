@@ -390,9 +390,9 @@ func (e *Engine) parkCodeReviewInitialOutcome(
 				suggestAction = domain.CodeReviewSuggestConfirmFix
 			}
 			_, _ = e.repo.CreateCodeReviewThread(domain.CodeReviewThread{
-				SessionID: session.ID,
-				RunID:     runID,
-				NodeID:    node.ID,
+				SessionID:  session.ID,
+				RunID:      runID,
+				NodeID:     node.ID,
 				Repository: strings.TrimSpace(f.Repository),
 				Path:       strings.Trim(filepath.ToSlash(strings.TrimSpace(f.Path)), "/"),
 				Side:       "RIGHT",
@@ -1642,6 +1642,9 @@ func (e *Engine) overlayActorCredentials(base runtime.RunCredentials, actorUserI
 	actor, ok := e.repo.User(actorUserID)
 	if !ok {
 		return base
+	}
+	if base.CodexSandboxUser != actorUserID {
+		base.CodexSandboxUser = 0
 	}
 	if strings.TrimSpace(actor.CodexAPIKey) != "" {
 		base.Codex = runtime.ProviderCredential{APIKey: actor.CodexAPIKey, BaseURL: actor.CodexBaseURL}

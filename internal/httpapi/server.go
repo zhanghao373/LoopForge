@@ -70,26 +70,27 @@ type Server struct {
 	*deps
 	auth            *authHandlers // auth.go
 	github          *githubHandlers
+	codexLogin      *codexLoginHandlers
 	users           *usersHandlers // users.go
 	projects        *projectsHandlers
 	insights        *insightsHandlers
 	businessDomains *businessDomainsHandlers
 	catalog         *catalogHandlers // catalog.go
 	verifiers       *verifiersHandlers
-	mcp             *mcpHandlers      // mcp.go
-	market          *marketHandlers   // mcp_market.go
-	skillhub        *skillhubHandlers // skillhub_market.go
-	issues          *issuesHandlers   // issues.go（依赖 tasks/stream）
+	mcp             *mcpHandlers        // mcp.go
+	market          *marketHandlers     // mcp_market.go
+	skillhub        *skillhubHandlers   // skillhub_market.go
+	issues          *issuesHandlers     // issues.go（依赖 tasks/stream）
 	tasks           *tasksHandlers      // tasks.go
 	runs            *runsHandlers       // runs.go
 	codeReviews     *codeReviewHandlers // code_reviews.go
 	previews        *previewsHandlers   // run_preview.go
-	browser         *browserHandlers  // browser.go
-	stream          *streamHandlers   // stream.go
-	runners         *runnersHandlers  // runners.go
-	schedule        *scheduleHandlers // schedule.go（align.go 并入）
-	tokens          *tokenHandlers    // auth_tokens.go
-	syncAPI         *syncHandlers     // tracker.go
+	browser         *browserHandlers    // browser.go
+	stream          *streamHandlers     // stream.go
+	runners         *runnersHandlers    // runners.go
+	schedule        *scheduleHandlers   // schedule.go（align.go 并入）
+	tokens          *tokenHandlers      // auth_tokens.go
+	syncAPI         *syncHandlers       // tracker.go
 	notifications   *notificationHandlers
 	botInteractions *botInteractionHandlers
 	botIdentities   *botIdentityHandlers
@@ -156,6 +157,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		notifications:   &notificationHandlers{deps: d, service: notifications},
 		auth:            &authHandlers{deps: d},
 		github:          newGitHubHandlers(d),
+		codexLogin:      &codexLoginHandlers{deps: d},
 		users:           &usersHandlers{deps: d},
 		catalog:         &catalogHandlers{deps: d},
 		verifiers:       &verifiersHandlers{deps: d},
@@ -258,6 +260,9 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/auth/gongfeng", api.auth.gongfengOAuthStatus)
 	g.GET("/api/auth/gongfeng/start", api.auth.gongfengOAuthStart)
 	g.GET("/api/auth/gongfeng/callback", api.auth.gongfengOAuthCallback)
+	g.GET("/api/auth/codex-sandbox", api.codexLogin.account)
+	g.POST("/api/auth/codex-sandbox", api.codexLogin.account)
+	g.DELETE("/api/auth/codex-sandbox", api.codexLogin.account)
 	g.GET("/api/auth/github", api.github.status)
 	g.PUT("/api/auth/github/config", api.github.configure)
 	g.POST("/api/auth/github/device", api.github.start)
@@ -349,6 +354,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/assistant/sessions/:id/native-approvals", asst.nativeApprovals)
 	g.POST("/api/assistant/sessions/:id/native-approvals/:approvalId", asst.nativeApprovals)
 	g.POST("/api/assistant/sessions/:id/local-workspace", asst.bindLocalWorkspace)
+	g.POST("/api/assistant/sessions/:id/codex-workspace", asst.bindCodexWorkspace)
 	g.PUT("/api/assistant/sessions/:id", asst.session)
 	g.DELETE("/api/assistant/sessions/:id", asst.session)
 	g.GET("/api/assistant/tasks", asst.listTasks)
@@ -824,7 +830,7 @@ func (s *Server) bootstrap(c *gin.Context) {
 		"agents": catalogAgents(agents), "rules": rules, "skills": skills, "mcpServers": mcpServers,
 		"executors": executors, "dockerfiles": dockerfiles, "environments": environments, "sandboxes": sandboxes,
 		"workflows": workflows, "verifiers": verifiers, "syncConfig": syncConfig, "scheduleJobs": scheduleJobs, "schedulerEnabled": schedulerEnabled(),
-		"users":        domain.PublicUsers(users),
+		"users":        s.publicUsers(c, users),
 		"storage":      s.repo.StorageInfo(),
 		"capabilities": map[string]bool{"docker": runtime.DockerReady(), "agentChat": agentChat, "personalExecutors": runtime.PersonalExecutorsOnly()},
 		// Set when users without their own CodeBuddy API Key can still chat

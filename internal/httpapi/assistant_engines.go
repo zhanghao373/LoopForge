@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"agentflow/internal/codexlogin"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -82,7 +83,7 @@ func assistantEngineOptions(user domain.User, sponsored bool) []assistantEngineO
 		out = append(out, assistantEngineOption{
 			ID:         engine,
 			Name:       assistantEngineLabel(engine),
-			Configured: key != "" || (engine == assistantEngineCodeBuddy && sponsored),
+			Configured: key != "" || hasCodexSandbox(user, engine) || (engine == assistantEngineCodeBuddy && sponsored),
 			Credential: assistantEngineCredentialField(engine),
 		})
 	}
@@ -99,6 +100,17 @@ func assistantEngineLabel(engine string) string {
 		return "CodeBuddy"
 	}
 	return runtime.AgentCLILabel(engine)
+}
+
+func hasCodexSandbox(user domain.User, engine string) bool {
+	return engine == assistantEngineCodex && codexlogin.Available(user.ID)
+}
+
+// This flag only relaxes model/key validation. Never send a sandbox login
+// through the Runner's independent LocalLogin mechanism.
+func assistantLoginForModel(user domain.User, model string, target *domain.AssistantExecutionTarget, localLogin bool) bool {
+	engine, _ := assistantModelEngine(model)
+	return localLogin || (target != nil && target.Pool == domain.ExecutionModeCloud && target.RunnerID == "" && hasCodexSandbox(user, engine))
 }
 
 func assistantEngineCredential(user domain.User, engine string) (apiKey, baseURL string) {
@@ -318,7 +330,9 @@ func assistantEngineModels(ctx context.Context, user domain.User, engines ...str
 	var out []assistantModel
 	for _, engine := range engines {
 		key, baseURL := assistantEngineCredential(user, engine)
-		if key == "" {
+		if key == "" && hasCodexSandbox(user, engine) {
+			baseURL = ""
+		} else if key == "" {
 			continue
 		}
 		protocol := assistantEngineProtocol(user, engine)

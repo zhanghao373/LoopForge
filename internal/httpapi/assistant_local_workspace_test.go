@@ -20,11 +20,18 @@ import (
 )
 
 func TestBindLocalWorkspaceAndDeliverLocalBranch(t *testing.T) {
+	t.Run("native by default", func(t *testing.T) { checkLocalWorkspace(t, "", "/Users/dev/demo-repo") })
+	t.Run("selected Docker with source", func(t *testing.T) { checkLocalWorkspace(t, "generic-docker", "/Users/dev/demo-repo") })
+	t.Run("selected Docker without source", func(t *testing.T) { checkLocalWorkspace(t, "generic-docker", "") })
+}
+
+func checkLocalWorkspace(t *testing.T, sandboxID, source string) {
 	t.Setenv("AGENTFLOW_DEPLOYMENT_MODE", "local")
 	h, owner := workbenchFixture(t)
 	if err := h.repo.PutAssistantSession(owner.ID, domain.AssistantSession{
-		ID:        "chat-local",
-		ProjectID: "workbench",
+		ID:               "chat-local",
+		ProjectID:        "workbench",
+		SandboxProfileID: sandboxID,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +66,9 @@ func TestBindLocalWorkspaceAndDeliverLocalBranch(t *testing.T) {
 		mu.Unlock()
 		switch req.Operation {
 		case domain.RunnerWorkspaceOperationLocalSources:
+			if source == "" {
+				return domain.RunnerWorkspaceResponse{Status: 400, Error: "empty workspace must not read local directories"}
+			}
 			raw, _ := json.Marshal(domain.RunnerLocalSources{
 				Path:        "/Users/dev/demo-repo",
 				Selectable:  true,
@@ -66,7 +76,7 @@ func TestBindLocalWorkspaceAndDeliverLocalBranch(t *testing.T) {
 			})
 			return domain.RunnerWorkspaceResponse{Payload: raw}
 		case domain.RunnerWorkspaceOperationPrepare:
-			if req.PreparationInvocation == nil || req.PreparationInvocation.LocalSourcePath != "/Users/dev/demo-repo" {
+			if source != "" && (req.PreparationInvocation == nil || req.PreparationInvocation.LocalSourcePath != source) {
 				return domain.RunnerWorkspaceResponse{Status: 400, Error: "missing localSourcePath on prepare"}
 			}
 			raw, _ := json.Marshal(runtime.WorkspacePreparationStatus{Status: "ready", Steps: []runtime.WorkspacePreparationStep{}})
@@ -85,7 +95,7 @@ func TestBindLocalWorkspaceAndDeliverLocalBranch(t *testing.T) {
 	})
 
 	c, rec := workbenchContext(owner, http.MethodPost, "/api/assistant/sessions/chat-local/local-workspace",
-		bytes.NewBufferString(`{"sourcePath":"/Users/dev/demo-repo","projectId":"workbench","runnerId":"local-mac"}`))
+		bytes.NewBufferString(`{"sourcePath":"`+source+`","projectId":"workbench","runnerId":"local-mac"}`))
 	c.Params = gin.Params{{Key: "id", Value: "chat-local"}}
 	h.bindLocalWorkspace(c)
 	if rec.Code != http.StatusOK {
@@ -99,14 +109,20 @@ func TestBindLocalWorkspaceAndDeliverLocalBranch(t *testing.T) {
 	if updated.WorkspaceRunID == "" || updated.Mode() != domain.AssistantModeWorkspace {
 		t.Fatalf("expected workspace mode & bound run, got run=%q mode=%q", updated.WorkspaceRunID, updated.Mode())
 	}
-	if updated.SandboxProfileID != "workbench-native" {
-		t.Fatalf("expected auto-created workbench-native sandbox, got %q", updated.SandboxProfileID)
+	if sandboxID == "" {
+		sandboxID = "workbench-native"
+	}
+	if updated.SandboxProfileID != sandboxID {
+		t.Fatalf("expected %q sandbox, got %q", sandboxID, updated.SandboxProfileID)
 	}
 	runState, ok := h.repo.RunState(updated.WorkspaceRunID)
-	if !ok || runState.ExecutionContext.LocalSourcePath != "/Users/dev/demo-repo" {
-		t.Fatalf("expected run LocalSourcePath=/Users/dev/demo-repo, got %+v", runState.ExecutionContext)
+	if !ok || runState.ExecutionContext.LocalSourcePath != source || runState.WorkflowSnapshot.SandboxProfileID != sandboxID {
+		t.Fatalf("unexpected workspace source or sandbox for %s", updated.WorkspaceRunID)
 	}
 
+	if source == "" {
+		return
+	}
 	deliverCtx, deliverRec := workbenchContext(owner, http.MethodPost, "/api/runs/"+updated.WorkspaceRunID+"/workspace/deliver-local-branch",
 		bytes.NewBufferString(`{"branch":"loopforge/chat-custom"}`))
 	deliverCtx.Params = gin.Params{{Key: "id", Value: updated.WorkspaceRunID}}

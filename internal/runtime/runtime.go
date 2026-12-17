@@ -45,12 +45,14 @@ type CodeBuddyCredential struct {
 // RunCredentials lives only on the in-memory run sandbox handle. It is never
 // serialized into domain objects, run-context.json, or workspace files.
 type RunCredentials struct {
-	CodeBuddy  CodeBuddyCredential
-	Codex      ProviderCredential
-	ClaudeCode ProviderCredential
-	AgentCLI   map[string]ProviderCredential
-	GitToken   string
-	GitSSHKeys map[string]string `json:"-"`
+	// Resolved on the platform only. Never send a login selector to a runner.
+	CodexSandboxUser int64 `json:"-"`
+	CodeBuddy        CodeBuddyCredential
+	Codex            ProviderCredential
+	ClaudeCode       ProviderCredential
+	AgentCLI         map[string]ProviderCredential
+	GitToken         string
+	GitSSHKeys       map[string]string `json:"-"`
 	// GitSSHHostKeys maps "host:port" to the requester's private key for a
 	// conversation workspace. It travels to the execution machine on the
 	// authenticated control connection only, in the start request of the CLI.
@@ -108,6 +110,7 @@ type CommandSpec struct {
 	privateBinds []string
 	// Conversation preparation binds credentials before acknowledging start.
 	bindingsPrepared bool
+	codexSandboxUser int64
 }
 
 // WithPrivateHomeDir keeps CodeBuddy/Claude isolated from the operator HOME

@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// bindLocalWorkspace attaches an isolated local-directory Git worktree workspace
+// bindLocalWorkspace attaches an isolated workspace, optionally with a local Git worktree,
 // to a conversation before (or between) turns so coding CLIs (Codex, Cursor,
 // Antigravity, Claude Code) run directly inside the project tree with full
 // native tools from Turn #1.
@@ -54,7 +54,7 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 		return
 	}
 	rawSource := strings.TrimSpace(body.SourcePath)
-	if rawSource == "" {
+	if rawSource == "" && saved.SandboxProfileID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择本机代码目录"})
 		return
 	}
@@ -101,12 +101,21 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 		return
 	}
 
+	sandboxID := saved.SandboxProfileID
+	if sandboxID != "" {
+		if _, err := h.repo.ConversationSandbox(projectID, sandboxID); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+
 	// Reuse existing bound workspace if it already points to the same local path.
 	if saved.WorkspaceRunID != "" {
 		if existingRun, ok := h.repo.RunState(saved.WorkspaceRunID); ok &&
 			existingRun.IsWorkspace() &&
 			!domain.TerminalRunStatus(existingRun.Status) &&
 			existingRun.ExecutionContext.ExecutionRunnerID == runner.ID &&
+			(sandboxID == "" || existingRun.WorkflowSnapshot.SandboxProfileID == sandboxID) &&
 			existingRun.ExecutionContext.LocalSourcePath == rawSource {
 			if saved.Mode() != domain.AssistantModeWorkspace {
 				_ = h.repo.SetAssistantRuntimeMode(owner, saved.ID, projectID, domain.AssistantModeWorkspace)
@@ -117,26 +126,32 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 		}
 	}
 
-	checkCtx, cancelCheck := context.WithTimeout(c.Request.Context(), 8*time.Second)
-	defer cancelCheck()
-	resp, reqErr := h.runnerControls.requestWorkspace(checkCtx, runner.ID, domain.RunnerWorkspaceRequest{
-		Operation: domain.RunnerWorkspaceOperationLocalSources,
-		Path:      rawSource,
-	})
-	if reqErr != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("无法连接执行机器 %s 读取目录", runner.Name)})
+	resolvedPath := ""
+	if rawSource != "" {
+		checkCtx, cancelCheck := context.WithTimeout(c.Request.Context(), 8*time.Second)
+		defer cancelCheck()
+		resp, reqErr := h.runnerControls.requestWorkspace(checkCtx, runner.ID, domain.RunnerWorkspaceRequest{
+			Operation: domain.RunnerWorkspaceOperationLocalSources,
+			Path:      rawSource,
+		})
+		if reqErr != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("无法连接执行机器 %s 读取目录", runner.Name)})
+			return
+		}
+		if resp.Error != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": resp.Error})
+			return
+		}
+		var sourceInfo domain.RunnerLocalSources
+		if json.Unmarshal(resp.Payload, &sourceInfo) != nil || !sourceInfo.Selectable || strings.TrimSpace(sourceInfo.Path) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "所选路径不是可用的项目代码目录"})
+			return
+		}
+		resolvedPath = strings.TrimSpace(sourceInfo.Path)
+	} else if saved.WorkspaceRunID != "" || saved.RunID != "" || saved.Shared {
+		c.JSON(http.StatusConflict, gin.H{"error": "请新建个人对话选择沙箱"})
 		return
 	}
-	if resp.Error != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": resp.Error})
-		return
-	}
-	var sourceInfo domain.RunnerLocalSources
-	if json.Unmarshal(resp.Payload, &sourceInfo) != nil || !sourceInfo.Selectable || strings.TrimSpace(sourceInfo.Path) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "所选路径不是可用的项目代码目录"})
-		return
-	}
-	resolvedPath := strings.TrimSpace(sourceInfo.Path)
 
 	// Update draft project / runner binding if needed before allocating the workspace.
 	needSaveConv := false
@@ -153,11 +168,12 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 		needSaveConv = true
 	}
 
-	sandboxID := ""
-	for _, sb := range h.repo.ConversationSandboxes(projectID) {
-		if sb.Driver == domain.SandboxDriverNative {
-			sandboxID = sb.ID
-			break
+	if sandboxID == "" {
+		for _, sb := range h.repo.ConversationSandboxes(projectID) {
+			if sb.Driver == domain.SandboxDriverNative {
+				sandboxID = sb.ID
+				break
+			}
 		}
 	}
 	if sandboxID == "" {
@@ -189,7 +205,10 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 	}
 
 	previousRunID := saved.WorkspaceRunID
-	title := "本地代码工作区：" + filepath.Base(resolvedPath)
+	title := "对话沙箱工作区"
+	if resolvedPath != "" {
+		title = "本地代码工作区：" + filepath.Base(resolvedPath)
+	}
 	run, startErr := h.engine.StartConversationWorkspace(title, nil, domain.TelemetryContext{
 		ProjectID:         projectID,
 		ResponsibleUserID: user.ID,
@@ -208,7 +227,7 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 	if _, prepErr := h.engine.EnsureWorkspaceReady(prepCtx, run.ID); prepErr != nil {
 		_ = h.engine.Cancel(run.ID)
 		_ = h.engine.ReleaseConversationWorkspace(run.ID)
-		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("初始化独立 Git Worktree 失败：%v", prepErr)})
+		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("初始化对话工作区失败：%v", prepErr)})
 		return
 	}
 

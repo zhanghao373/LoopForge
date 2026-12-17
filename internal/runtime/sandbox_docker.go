@@ -164,6 +164,13 @@ func (s *dockerSandbox) Exec(ctx context.Context, command CommandSpec, sink Even
 }
 
 func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink EventSink) (out string, err error) {
+	if command.codexSandboxUser > 0 {
+		cleanup, stageErr := s.stageCodex(ctx, &command)
+		if stageErr != nil {
+			return "", stageErr
+		}
+		defer func() { err = errors.Join(err, cleanup()) }()
+	}
 	args := []string{"exec"}
 	if command.Stdin != nil {
 		args = append(args, "-i")
