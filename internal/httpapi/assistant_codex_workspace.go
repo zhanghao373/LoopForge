@@ -35,14 +35,14 @@ func (h *assistantHandlers) bindCodexWorkspace(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "项目已绑定云端执行池，无法使用平台沙箱登录"})
 		return
 	}
-	run, err := h.engine.StartConversationWorkspace("Codex 沙箱 · "+saved.Title, nil, domain.TelemetryContext{
+	run, err := h.engine.StartConversationWorkspace("Codex 沙箱 · "+saved.Title, domain.TelemetryContext{
 		ProjectID: saved.ProjectID, ResponsibleUserID: user.ID, ExecutionPinned: true, ExecutionMode: domain.ExecutionModeCloud,
 	}, repo.GenericDockerSandboxID)
 	if err != nil {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return
 	}
-	if err = h.repo.SetAssistantSessionWorkspaceRun(user.ID, id, run.ID, true); err != nil {
+	if err = h.repo.SetAssistantSessionWorkspaceRun(user.ID, id, saved.ProjectID, run.ID, true); err != nil {
 		_ = h.engine.Cancel(run.ID)
 		_ = h.engine.ReleaseConversationWorkspace(run.ID)
 		c.JSON(409, gin.H{"error": err.Error()})

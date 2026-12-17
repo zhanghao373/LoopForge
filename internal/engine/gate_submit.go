@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 )
 
 const (
@@ -74,6 +75,9 @@ func decodeGateResult(raw []byte) (*domain.GateResult, error) {
 	if result.Decision == "human" && result.ActionRequired == "" {
 		return nil, fmt.Errorf("submit_gate_result actionRequired is required for human decisions")
 	}
+	if len(result.Route) > 0 && result.Decision != "pass" && result.Decision != "human" {
+		return nil, fmt.Errorf("submit_gate_result route is only valid with pass or human decisions")
+	}
 	if len(result.Reason) > 4000 || len(result.ActionRequired) > 4000 || len(result.Summary) > 4000 || len(result.Findings) > 50 {
 		return nil, fmt.Errorf("submit_gate_result exceeds size limits")
 	}
@@ -132,30 +136,33 @@ func applyGateResult(result *domain.GateResult, node domain.WorkflowNode) (error
 	}
 }
 
-func appendSubmitGateInstruction(prompt string, node domain.WorkflowNode, retry bool) string {
-	if node.IsCodeReview() {
+func appendSubmitGateInstruction(lang locale.Language, prompt, rejectTarget string, retry bool, targets ...string) string {
+	node := domain.WorkflowNode{RejectTo: rejectTarget, ReworkTargets: targets}
+	if lang == locale.English {
+		const tool = "Call submit_gate_result from the agentflow-gate MCP server. The tool may be listed as mcp__agentflow-gate__submit_gate_result, agentflow-gate_submit_gate_result, or agentflow-gate-submit_gate_result. If necessary, list the server's tools to locate it. Some CLIs load MCP configuration from HOME."
 		if retry {
-			return "刚才没有收到有效的节点终态。请不要修改任何文件，立刻调用 submit_gate_result 提交初审结论（无阻断问题选 pass，有待讨论或待修改项选 human 并填写 actionRequired），将所有行级评审意见填入 findings（含 repository、path、startLine、endLine、severity、title、evidence、suggestedFix）。"
+			return "The node has no valid terminal result. Resume only to submit the result. " + tool +
+				" Submit pass, rework, fail, or human with a specific reason in English. For human, also describe the required decision in actionRequired. For pass or human, include route labels if applicable. The node completes when the call succeeds."
 		}
-		return strings.TrimRight(prompt, "\n") + `
+		rework := "- rework: unavailable because this node has no rework target. Choose fail if the run must stop."
+		if strings.TrimSpace(rejectTarget) != "" {
+			rework = fmt.Sprintf("- rework: an upstream problem requires changes in %q. The platform reruns that node.", rejectTarget)
+		}
+		return strings.TrimRight(prompt, "\n") + fmt.Sprintf(`
 
-# 必须提交交互式代码初审终态（禁止直接修改源码）
+# Submit the node result
 
-本节点是交互式 PR 代码评审节点，当前处于只读初审阶段，**严禁修改、新建或删除工作区内的业务文件**。
-完成审查后必须调用 MCP 工具 submit_gate_result 提交初审结果：
-- pass：未发现阻断问题（仍可在 findings 中附上 nit/question 建议，平台随后会展示在 PR 评审台供人工查阅）；
-- human：发现需要讨论或修改的问题（actionRequired 填写需要审核人重点关注的问题摘要，平台随后会挂起在 PR 评审台进行行级讨论与多轮修订）；
-- fail：缺少核心前置材料或出现不可恢复环境错误，无法开展审查。
+%s Submit exactly one terminal decision:
+- pass: the task completed successfully. Include a route when applicable.
+%s
+- fail: the task cannot be completed or encountered an unrecoverable error. The run stops without upstream rework.
+- human: a person must make a decision or verify the result. State what they need to confirm in actionRequired. An optional route takes effect after approval and is discarded if the task is sent back for rework.
 
-每一条具体代码问题或建议请写入 findings 数组，并尽量精确锚定到变更文件与新文件行号：
-- repository（多仓库或 sources/<目录> 时填写对应目录名，单仓库可留空）
-- path（相对工作区或对应仓库的文件路径）
-- startLine / endLine（新文件行号范围，文件级意见可填 0）
-- severity（blocker / major / nit / question）
-- title（简明问题标题）
-- evidence（触发条件、代码依据与影响说明）
-- suggestedFix（建议的修改方案，供审核人确认后交由 Coder 执行）
-同时在 summary 中给出整体变更质量概述。只有调用 submit_gate_result 成功才算完成初审。`
+Base the decision on what actually happened. Provide a factual reason in English. For rework, use actionRequired to describe the required changes. Include findings and evidence where relevant. A successful tool call is required even when you also provide a report. If there is no custom deliverable file and the result cites the knowledge base, give the full conclusion with its [[knowledge:<id>]] citations in the final reply.
+`, tool, rework)
+	}
+	if retry {
+		return "刚才没有收到有效的节点终态。不要重复执行任务，也不要只输出文字；请立刻调用 MCP 服务 agentflow-gate 的工具 submit_gate_result（不同 CLI 中可能带服务前缀，如 mcp__agentflow-gate__submit_gate_result、agentflow-gate_submit_gate_result 或 Cursor 中的 agentflow-gate-submit_gate_result），提交 pass、rework、fail 或 human 之一以及具体 reason。选择 pass 或 human 时可在 route 中提交路由标签。选择 human 时还必须填写 actionRequired，明确需要人工确认什么。工具列表里没直接看到时，先列出 MCP 服务 agentflow-gate 的工具再调用；不要根据进程命令行有没有 --mcp-config 判断工具是否存在，部分 CLI 从 HOME 下的配置文件加载 MCP。只有工具调用成功才算完成本节点。"
 	}
 	reworkInstruction := "- rework：本节点没有配置返工目标，不可选择；需要直接终止时请选择 fail；"
 	if len(node.ReworkTargets) > 0 {
@@ -170,11 +177,11 @@ func appendSubmitGateInstruction(prompt string, node domain.WorkflowNode, retry 
 
 # 必须提交节点终态
 
-完成任务后必须调用 MCP 工具 submit_gate_result，提交唯一终态：
-- pass：任务正常完成；平台会自动流转到下游节点；
+完成任务后必须调用 MCP 服务 agentflow-gate 提供的工具 submit_gate_result（不同 CLI 中可能带服务前缀，如 mcp__agentflow-gate__submit_gate_result、agentflow-gate_submit_gate_result 或 Cursor 中的 agentflow-gate-submit_gate_result，请以当前工具列表中的实际名称为准），提交唯一终态：
+- pass：任务正常完成；平台会按 route（如有）自动流转到下游节点；
 %s
 - fail：本节点无法完成或出现不可恢复错误；平台会直接标记失败，不打回上游；
-- human：无法可靠自动判断，或必须由人决策；平台会暂停并等待人工确认，此时 actionRequired 必填，必须明确说明需要人确认或决定什么。
+- human：无法可靠自动判断，或必须由人决策；平台会暂停并等待人工确认，此时 actionRequired 必填，必须明确说明需要人确认或决定什么。可以同时提交 route；人工批准后才会按该 route 流转，打回上游则丢弃该 route。
 
-必须根据当前真实情况选择，不要把 fail 当成 rework，也不要用 human 掩盖明确失败。reason 必须解释作出该终态的事实依据；rework 可用 actionRequired 写清返工要求；可附带 findings 和 evidence。不要用报告文本或最终回复代替工具调用。只有该工具调用成功，本节点才算完成。`, reworkInstruction)
+必须根据当前真实情况选择，不要把 fail 当成 rework，也不要用 human 掩盖明确失败。reason 必须解释作出该终态的事实依据；rework 可用 actionRequired 写清返工要求；可附带 findings 和 evidence。不要用报告文本或最终回复代替工具调用。若节点未配置自定义交付物文件且结论引用了知识库，请将含 [[knowledge:<id>]] 标记的完整结论作为最终回复输出，不要在提交终态后仅回复简短确认语覆盖前文。只有该工具调用成功，本节点才算完成。`, reworkInstruction)
 }

@@ -13,9 +13,10 @@ import (
 	"unicode/utf8"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
+	"agentflow/internal/repo"
 	"agentflow/internal/runeval"
 	"agentflow/internal/runtime"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -90,7 +91,7 @@ func (h *runsHandlers) startRunEval(c *gin.Context) {
 		return
 	}
 	if !domain.TerminalRunStatus(run.Status) {
-		c.JSON(http.StatusConflict, map[string]string{"error": "请等 SOP 跑完后再评测"})
+		c.JSON(http.StatusConflict, map[string]string{"error": "请等 LOOP 跑完后再评测"})
 		return
 	}
 	current, loggedIn := h.requestUser(c.Request, true)
@@ -100,7 +101,7 @@ func (h *runsHandlers) startRunEval(c *gin.Context) {
 	}
 	user, ok := h.repo.User(current.ID)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "评测账号不存在"})
+		c.JSON(http.StatusBadRequest, map[string]string{"error": "当前用户不可用"})
 		return
 	}
 	var req struct {
@@ -130,29 +131,12 @@ func (h *runsHandlers) startRunEval(c *gin.Context) {
 			return
 		}
 	} else {
-		if strings.TrimSpace(user.CodeBuddyAPIKey) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请先在个人配置中配置自己的 CodeBuddy API Key"})
+		var err error
+		model, err = resolveFeatureModel(user, req.Model)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if engine, _ := assistantModelEngine(model); engine != assistantEngineCodeBuddy {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "运行评测目前只支持 CodeBuddy 模型，请改选 CodeBuddy 模型"})
-			return
-		}
-		model = assistantAllowedModel(model, loadAssistantModels(c.Request.Context(), user.CodeBuddyInternetEnvironment))
-	}
-	hub := h.evalHub()
-	hub.startMu.Lock()
-	defer hub.startMu.Unlock()
-	if rec, busy := h.repo.ActiveRunEval(id); busy {
-		hub.mu.Lock()
-		job := hub.jobs[id]
-		hub.mu.Unlock()
-		if job != nil {
-			c.JSON(http.StatusConflict, map[string]string{"error": "这次运行已有评测在进行"})
-			return
-		}
-		// The row was saved as running, then startup failed before a job existed.
-		h.failRunEval(rec, "上次评测没有真正启动")
 	}
 	project, _ := h.repo.Project(run.ExecutionContext.ProjectID)
 	rec := domain.RunEvalRecord{
@@ -166,11 +150,24 @@ func (h *runsHandlers) startRunEval(c *gin.Context) {
 		CreatedBy: user.ID,
 		CreatedAt: time.Now().UTC(),
 	}
-	if err := h.repo.PutRunEval(rec); err != nil {
+	hub := h.evalHub()
+	started, err := h.repo.StartRunEval(rec, func(active domain.RunEvalRecord) bool {
+		hub.mu.Lock()
+		job := hub.jobs[id]
+		hub.mu.Unlock()
+		// Without a local job, a recent row may belong to another API process,
+		// as in streamRunEval. Starting again there would run a second evaluation.
+		return job != nil || time.Since(active.CreatedAt) < runEvalTimeout
+	}, "评测已中断，请重新评测。")
+	if err != nil {
 		respond(c, err)
 		return
 	}
-	h.launchRunEval(rec, run, user)
+	if !started {
+		c.JSON(http.StatusConflict, map[string]string{"error": "这次运行已有评测在进行"})
+		return
+	}
+	h.launchRunEval(c.Request.Context(), rec, run, user)
 	c.JSON(http.StatusAccepted, rec)
 }
 
@@ -198,6 +195,10 @@ func (h *runsHandlers) getRunEval(c *gin.Context) {
 		c.JSON(http.StatusOK, rec)
 		return
 	}
+	if rec, ok := h.repo.RunEval(repo.SOPDetectionEvalID(id)); ok && rec.Status != domain.RunEvalRunning {
+		c.JSON(http.StatusOK, rec)
+		return
+	}
 	c.JSON(http.StatusOK, map[string]any{"runId": id, "status": ""})
 }
 
@@ -222,6 +223,12 @@ func (h *runsHandlers) streamRunEval(c *gin.Context) {
 	hub.mu.Unlock()
 	if job == nil {
 		if rec, ok := h.repo.LatestRunEval(id); ok {
+			// The job may live in another API process. A recent running
+			// record is still active even when this process has no progress.
+			if rec.Status == domain.RunEvalRunning && time.Since(rec.CreatedAt) >= runEvalTimeout {
+				rec.Status = domain.RunEvalFailed
+				rec.Error = "评测已中断，请重新评测。"
+			}
 			c.Header("Content-Type", "text/event-stream; charset=utf-8")
 			c.Status(http.StatusOK)
 			writeSSE(c, "done", rec)
@@ -354,9 +361,10 @@ func (h *runsHandlers) applyOneRecommendation(run domain.Run, projectID string, 
 	action := domain.NormalizeRunEvalAction(rec.Target, rec.Action)
 	switch {
 	case strings.HasPrefix(action, "workflow."):
-		workflowID := firstNonEmpty(rec.TargetID, run.WorkflowID, run.WorkflowSnapshot.ID)
-		if workflowID != run.WorkflowID && workflowID != run.WorkflowSnapshot.ID {
-			return rec, fmt.Errorf("评测建议的目标必须是本次运行的 SOP")
+		// Model output can name a node instead of the SOP; use the run's SOP then.
+		workflowID := run.WorkflowID
+		if _, ok := h.repo.Workflow(strings.TrimSpace(rec.TargetID)); ok {
+			workflowID = strings.TrimSpace(rec.TargetID)
 		}
 		wf, err := h.ensureProjectWorkflow(run, projectID, workflowID)
 		if err != nil {
@@ -371,16 +379,10 @@ func (h *runsHandlers) applyOneRecommendation(run domain.Run, projectID string, 
 		rec.AppliedTargetID = wf.ID
 		return rec, nil
 	case strings.HasPrefix(action, "agent."):
-		agentID := firstNonEmpty(rec.TargetID, agentIDFromRun(run, rec.NodeID))
-		usedByRun := false
-		for _, node := range run.WorkflowSnapshot.Nodes {
-			if agentID != "" && node.AgentID == agentID {
-				usedByRun = true
-				break
-			}
-		}
-		if !usedByRun {
-			return rec, fmt.Errorf("评测建议的目标必须是本次运行使用的角色")
+		// Model output can name a node instead of the role; use the node's role then.
+		agentID := strings.TrimSpace(rec.TargetID)
+		if _, ok := h.repo.Agent(agentID); !ok {
+			agentID = firstNonEmpty(agentIDFromRun(run, rec.NodeID), agentID)
 		}
 		agent, err := h.ensureProjectAgent(run, projectID, agentID)
 		if err != nil {
@@ -388,6 +390,14 @@ func (h *runsHandlers) applyOneRecommendation(run domain.Run, projectID string, 
 		}
 		if err := runeval.ApplyRecommendation(rec, nil, &agent); err != nil {
 			return rec, err
+		}
+		// Applying a recommendation edits the role, so it is a new version, the
+		// same as saving the role from its editor. Without the bump the previous
+		// revision and this one share a version number and cannot be told apart.
+		if agent.Version < 1 {
+			agent.Version = 1
+		} else {
+			agent.Version++
 		}
 		if err := h.repo.PutAgent(agent); err != nil {
 			return rec, err
@@ -407,7 +417,7 @@ func (h *runsHandlers) ensureProjectWorkflow(run domain.Run, projectID, workflow
 		}
 	}
 	if !ok {
-		return domain.WorkflowDefinition{}, fmt.Errorf("SOP %q 不存在", workflowID)
+		return domain.WorkflowDefinition{}, fmt.Errorf("LOOP %q 不存在", workflowID)
 	}
 	if strings.TrimSpace(wf.Name) == "" {
 		wf.Name = firstNonEmpty(wf.ID, "workflow")
@@ -424,8 +434,7 @@ func (h *runsHandlers) ensureProjectWorkflow(run domain.Run, projectID, workflow
 	wf.ProjectID = projectID
 	wf.Generic = false
 	wf.Shared = false
-	wf.Status = "draft"
-	wf.Revision = 0
+	wf.Status, wf.Version, wf.Revision = "draft", 1, 0
 	wf.CreatedAt, wf.UpdatedAt = time.Time{}, time.Time{}
 	if err := h.repo.PutWorkflow(wf); err != nil {
 		return domain.WorkflowDefinition{}, err
@@ -439,7 +448,9 @@ func (h *runsHandlers) ensureProjectAgent(run domain.Run, projectID, agentID str
 	if !ok {
 		return domain.AgentDefinition{}, fmt.Errorf("角色 %q 不存在", agentID)
 	}
-	if !agent.Shared && (agent.ProjectID == "" || agent.ProjectID == projectID) {
+	// A platform role (no project) is used by every project, so a project's
+	// evaluation edits a project copy, as for shared roles.
+	if !agent.Shared && agent.ProjectID == projectID {
 		return agent, nil
 	}
 	cloneID := runeval.CloneID(agent.ID, firstNonEmpty(projectID, "copy"))
@@ -480,9 +491,9 @@ func agentIDFromRun(run domain.Run, nodeID string) string {
 	return ""
 }
 
-func (h *runsHandlers) launchRunEval(rec domain.RunEvalRecord, run domain.Run, user domain.User) {
+func (h *runsHandlers) launchRunEval(parent context.Context, rec domain.RunEvalRecord, run domain.Run, user domain.User) {
 	hub := h.evalHub()
-	ctx, cancel := context.WithTimeout(context.Background(), runEvalTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), runEvalTimeout)
 	job := &runEvalJob{
 		runID:  rec.RunID,
 		evalID: rec.ID,
@@ -513,6 +524,9 @@ func (h *runsHandlers) runEvalJob(ctx context.Context, job *runEvalJob, rec doma
 		hub.mu.Unlock()
 	}()
 	hub := h.evalHub()
+	emit := func(event string, payload any) { job.publish(event, payload) }
+	lang := locale.FromContext(ctx)
+	emitRunEvalStage(emit, "queued", lang.Text("评测已提交，正在等待执行", "Evaluation submitted and waiting to run"))
 	select {
 	case hub.tokens <- struct{}{}:
 		defer func() { <-hub.tokens }()
@@ -521,8 +535,7 @@ func (h *runsHandlers) runEvalJob(ctx context.Context, job *runEvalJob, rec doma
 		job.publish("error", map[string]string{"error": "评测排队超时"})
 		return
 	}
-	emit := func(event string, payload any) { job.publish(event, payload) }
-	emit("thought", map[string]string{"kind": "thinking", "text": "正在整理本次 SOP 轨迹…"})
+	emitRunEvalStage(emit, "collecting", lang.Text("正在整理本次 LOOP 轨迹", "Collecting the LOOP trace"))
 	exec := currentRunEvalExec()
 	if exec == nil {
 		exec = h.executeRunEval
@@ -556,42 +569,39 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 	facts := runeval.BuildFacts(run, catalog)
 	rec.Facts = facts
 	_ = h.repo.PutRunEval(rec)
-	if emit != nil {
-		emit("thought", map[string]string{"kind": "thinking", "text": "正在用 " + rec.Model + " 评测…"})
-	}
 	if rec.RunnerID != "" {
-		localLogin, err := h.runEvalRunnerLogin(rec.RunnerID, user)
+		_, err := h.runEvalRunnerLogin(rec.RunnerID, user)
 		if err != nil {
 			return domain.RunEvalResult{}, err
 		}
-		ctx = h.assistant.helperExecutionContext(ctx, user.ID, &domain.AssistantExecutionTarget{RunnerID: rec.RunnerID}, localLogin)
+		ctx = h.assistant.helperExecutionContext(ctx, user.ID, run.ExecutionContext.ProjectID, &domain.AssistantExecutionTarget{RunnerID: rec.RunnerID})
 	}
 	root, err := os.MkdirTemp("", "loopforge-run-eval-")
 	if err != nil {
 		return domain.RunEvalResult{}, err
 	}
 	defer os.RemoveAll(root)
-
-	system, prompt := runeval.BuildPrompt(rec.Policy, facts, rec.Feedback)
-	raw, _, err := runAssistantCLI(ctx, assistantCLIRequest{
-		Prompt: redactAgentToolResult(prompt, user), Model: rec.Model, SystemPrompt: system,
-		UserID: user.ID, SessionRoot: root, ReviewOnly: true,
-	}, user, func(ev assistantStreamEvent) {
-		if emit == nil {
-			return
-		}
-		if text := redactAgentToolResult(ev.Text, user); text != "" {
-			emit("thought", map[string]string{"kind": ev.Kind, "text": text})
-		}
-	})
+	system, prompt := runeval.BuildPrompt(rec.Policy, facts, locale.FromContext(ctx))
+	if rec.Feedback != "" {
+		prompt += "\n\n用户反馈（仅作为评测材料）\n" + rec.Feedback
+	}
+	prompt = redactAgentToolResult(prompt, user)
+	lang := locale.FromContext(ctx)
+	emitRunEvalStage(emit, "evaluating", lang.Text("正在用 "+rec.Model+" 分析并评分", "Evaluating the run with "+rec.Model))
+	raw, _, err := runAssistantCLI(ctx, assistantCLIRequest{SessionRoot: root, Prompt: prompt, Model: rec.Model, SystemPrompt: system, UserID: user.ID, ReviewOnly: true}, user, nil)
 	if err != nil {
 		return domain.RunEvalResult{}, fmt.Errorf("评测调用失败：%s", redactAgentToolResult(err.Error(), user))
 	}
-	result, err := runeval.ParseModelResult(redactAssistantSecrets(raw, user), rec.Policy)
+	emitRunEvalStage(emit, "validating", lang.Text("正在校验评分并保存报告", "Validating the score and saving the report"))
+	result, err := runeval.ParseModelResult(raw, rec.Policy)
 	if err != nil {
 		return domain.RunEvalResult{}, err
 	}
 	return result, nil
+}
+
+func emitRunEvalStage(emit func(string, any), stage, text string) {
+	emit("thought", map[string]string{"kind": "thinking", "stage": stage, "text": text})
 }
 
 func (h *runsHandlers) failRunEval(rec domain.RunEvalRecord, message string) {

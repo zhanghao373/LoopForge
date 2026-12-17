@@ -11,11 +11,13 @@ function origin() {
 }
 
 async function fetchJSON(path) {
-  const res = await fetch(`${origin()}${path}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+  const signal = globalThis.AbortSignal?.timeout?.(18000);
+  const res = await fetch(`${origin()}${path}`, { credentials: 'same-origin', headers: { Accept: 'application/json' }, signal });
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) throw vscode.FileSystemError.Unavailable('请先登录平台后再打开工作区');
+  if (res.status === 401) throw vscode.FileSystemError.Unavailable(workspaceText('请先登录平台后再打开工作区','Sign in to open the workspace.'));
   if (res.status === 404) throw vscode.FileSystemError.FileNotFound();
   if (!res.ok) throw vscode.FileSystemError.Unavailable(body.error || `HTTP ${res.status}`);
+  if (body?.gitUnavailable && !body.available) throw vscode.FileSystemError.Unavailable(body.warning);
   return body;
 }
 
@@ -33,6 +35,10 @@ function uriQuery(uri) {
     }
   } catch (err) {}
   return new URLSearchParams(raw);
+}
+
+function workspaceText(zh,en) {
+  return uriQuery(vscode.workspace?.workspaceFolders?.[0]?.uri).get('lang') === 'en' ? en : zh;
 }
 
 function gitRefQuery(ref) {
@@ -139,10 +145,6 @@ class AgentFlowFS {
     if (this._tree) return this._tree;
     if (this._pending) return this._pending;
     this._pending = (async () => {
-      const info = await this._api(`/api/runs/${encodeURIComponent(this.runId)}/workspace`);
-      if (!info.available) {
-        throw workspaceGone(vscode.FileSystemError.Unavailable(info.reason || '工作区不可用'));
-      }
       const tree = await this._api(`/api/runs/${encodeURIComponent(this.runId)}/workspace/tree`);
       this._tree = Array.isArray(tree.entries) ? tree.entries : [];
       return this._tree;
@@ -234,10 +236,10 @@ class AgentFlowFS {
   async writeFile(uri,content,options) {
     if(uriQuery(uri).get('ref'))throw vscode.FileSystemError.NoPermissions();
     const path=uriPath(uri),expected=this._versions.get(path);
-    if(!expected&&!options?.create)throw vscode.FileSystemError.Unavailable('请先读取文件后保存');
+    if(!expected&&!options?.create)throw vscode.FileSystemError.Unavailable(workspaceText('请先读取文件后保存','Read the file before saving.'));
     const res=await fetch(`${origin()}/api/runs/${encodeURIComponent(this.runId)}/workspace/file`,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,content:new TextDecoder().decode(content),expectedSha256:expected||"missing"})});
     const body=await res.json().catch(()=>({}));
-    if(!res.ok)throw vscode.FileSystemError.Unavailable(body.error||'保存失败');
+    if(!res.ok)throw vscode.FileSystemError.Unavailable(body.error||workspaceText('保存失败','Could not save the file.'));
     this._versions.set(path,body.sha256);this.invalidate();
     this._emitter.fire([{type:vscode.FileChangeType.Changed,uri}]);
   }
@@ -596,17 +598,21 @@ function applyRepoChanges(control, runId, changes) {
 async function refreshWorkspace(context, runId, fs, baseFs, controls, decorations, options = {}) {
   const info = await fetchJSON(`/api/runs/${encodeURIComponent(runId)}/workspace`);
   if (!info.available) {
-    throw workspaceGone(new Error(info.reason || '工作区不可用'));
+    const err = new Error(info.reason || workspaceText('工作区不可用','Workspace unavailable'));
+    throw info.unavailableStatus === 410 && !info.restorable ? workspaceGone(err) : err;
   }
   const changes = Array.isArray(info.changes) ? info.changes : [];
   const force = !!options.force;
-  const refreshHistory = force || options.history === true;
-  const names = Array.isArray(info.repositories) ? info.repositories : [...controls.keys()];
-  const repos = repositoriesFromChanges(changes, names);
-  const matchingRepos = repos.length === controls.size && repos.every(repo => controls.has(repo.name));
-  const statusChanged = !matchingRepos || changesSignature(changes) !== changesSignature(fs._changes);
-  const localSnapshot = info.localSnapshot === true;
-  const fileEvents = localSnapshot ? snapshotFileEvents(runId, fs._changes, changes) : [];
+  const gitUnavailable = Boolean(info.gitUnavailable);
+  const gitStateChanged = Boolean(fs._gitUnavailable) !== gitUnavailable;
+  if (gitStateChanged && gitUnavailable) vscode.window.setStatusBarMessage(info.warning, 8000);
+  fs._gitUnavailable = gitUnavailable;
+  const refreshHistory = force || options.history === true || gitStateChanged;
+  if (!force && !gitStateChanged && changesSignature(changes) === changesSignature(fs._changes)) {
+    return info;
+  }
+  fs.invalidate();
+  if (baseFs && typeof baseFs.invalidate === 'function') baseFs.invalidate();
   fs._changes = changes;
   if (force || statusChanged || fileEvents.length) fs.invalidate();
   if (!localSnapshot && (force || statusChanged)) baseFs.invalidate();
@@ -623,16 +629,22 @@ function startStatusAutoRefresh(context, runId, fs, baseFs, controls, decoration
   let inflight = null;
   let timer = 0;
   let disposed = false;
+  let connected;
   const tick = (force) => {
     if (inflight) return inflight;
-    inflight = refreshWorkspace(context, runId, fs, baseFs, controls, decorations, { force: !!force }).catch(err => {
-      if (err && err.workspaceGone) {
-        // The run finished and its workspace was cleaned; nothing will change.
-        disposed = true;
-        console.info('[agentflow] workspace no longer available:', err.message);
-        return;
+    inflight = refreshWorkspace(runId, fs, baseFs, controls, decorations, { force: !!force || connected === false }).then(() => {
+      if (connected === false) vscode.window.setStatusBarMessage(workspaceText('工作区已重新连接','Workspace reconnected'), 5000);
+      connected = true;
+    }).catch(err => {
+      if (connected) {
+        const retry = workspaceText('刷新工作区','Refresh workspace');
+        const message = workspaceText('工作区连接已断开。','Workspace disconnected.');
+        vscode.window.showWarningMessage(`${message} ${err.message || ''}`, retry).then(choice => {
+          if (choice === retry) tick(true);
+        });
       }
-      console.error('[agentflow] auto refresh failed', err);
+      if (connected !== undefined) connected = false;
+      if (err.workspaceGone) disposed = true;
     }).finally(() => {
       inflight = null;
     });
@@ -644,7 +656,7 @@ function startStatusAutoRefresh(context, runId, fs, baseFs, controls, decoration
       Promise.resolve(tick(false)).finally(schedule);
     }, 3000);
   };
-  tick(true).finally(schedule);
+  tick(false).finally(schedule);
   context.subscriptions.push(new vscode.Disposable(() => {
     disposed = true;
     if (timer) clearTimeout(timer);
@@ -670,7 +682,7 @@ function registerWorkspaceTerminal(context,runId){
     const write=new vscode.EventEmitter(),exit=new vscode.EventEmitter(),decoder=new TextDecoder();
     async function request(operation,extra){
       for(let attempt=0;;attempt++){
-        if(closed&&operation!=='close')throw new Error('终端已关闭');
+        if(closed&&operation!=='close')throw new Error(workspaceText('终端已关闭','The terminal is closed.'));
         const res=await fetch(`${origin()}/api/runs/${encodeURIComponent(runId)}/workspace/terminal`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation,id,...extra})});
         const body=await res.json().catch(()=>({}));
         if(res.ok)return body;
@@ -680,7 +692,7 @@ function registerWorkspaceTerminal(context,runId){
           await new Promise(resolve=>setTimeout(resolve,Math.min(1000,125*2**attempt)));
           continue;
         }
-        throw new Error(body.error||`终端连接失败（HTTP ${res.status}）`);
+        throw new Error(body.error||workspaceText(`终端连接失败（HTTP ${res.status}）`,`Terminal connection failed (HTTP ${res.status}).`));
       }
     }
     function rpc(operation,extra={}){
@@ -692,8 +704,8 @@ function registerWorkspaceTerminal(context,runId){
     function fail(err){
       if(closed)return;
       closed=true;clearTimeout(timer);const message=err?.message||String(err);
-      write.fire('\r\n[终端连接失败] '+message+'\r\n请关闭此终端后重新打开。\r\n');
-      vscode.window.showErrorMessage('任务终端：'+message);
+      write.fire('\r\n'+workspaceText('[终端连接失败]','[Terminal connection failed]')+' '+message+'\r\n'+workspaceText('请关闭此终端后重新打开。','Close this terminal and open a new one.')+'\r\n');
+      vscode.window.showErrorMessage(workspaceText('任务终端：','Task terminal: ')+message);
       closeRemote();
       // This was an API/connection error, not a shell exit. Keep its real
       // reason visible instead of replacing it with VS Code's exit-code toast.
@@ -712,7 +724,7 @@ function registerWorkspaceTerminal(context,runId){
       close:()=>{closed=true;clearTimeout(timer);closeRemote()},
       handleInput:data=>{if(!id||closed)return;inputChain=inputChain.then(async()=>{for(let i=0;i<data.length;i+=4096)await rpc('input',{data:data.slice(i,i+4096)})}).catch(fail)},
       setDimensions:dimensions=>{if(id&&!closed)rpc('resize',{cols:dimensions.columns,rows:dimensions.rows}).catch(fail)}
-    };const term=vscode.window.createTerminal({name:'任务终端',pty});context.subscriptions.push(term,write,exit);term.show();
+    };const term=vscode.window.createTerminal({name:workspaceText('任务终端','Task terminal'),pty});context.subscriptions.push(term,write,exit);term.show();
   }));
 }
 
@@ -720,7 +732,7 @@ function activate(context) {
   const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
   const runId = folder && folder.uri.authority ? decodeURIComponent(folder.uri.authority) : '';
   if (!runId) {
-    vscode.window.showErrorMessage('缺少 Run ID，无法打开 SOP 工作区');
+    vscode.window.showErrorMessage(workspaceText('缺少 Run ID，无法打开 LOOP 工作区','No run ID was provided for the LOOP workspace.'));
     return;
   }
   registerWorkspaceTerminal(context,runId);
@@ -733,7 +745,7 @@ function activate(context) {
       await refreshWorkspace(context, runId, fs, baseFs, controls, decorations, { force: true });
     } catch (err) {
       console.error('[agentflow] refresh failed', err);
-      vscode.window.showErrorMessage('刷新工作区失败');
+      vscode.window.showErrorMessage(workspaceText('刷新工作区失败','Could not refresh the workspace.'));
     }
   }));
   const query = uriQuery(folder.uri);
@@ -751,6 +763,7 @@ function activate(context) {
       vscode.window.showWarningMessage('无法打开审核草稿，请从文件树重新选择');
     });
   }
+  context.subscriptions.push(vscode.commands.registerCommand('agentflow.workspaceReady', async () => { await fs._entries(); }));
   if (typeof vscode.workspace.registerFileSearchProvider === 'function') {
     context.subscriptions.push(vscode.workspace.registerFileSearchProvider('agentflow', {
       async provideFileSearchResults(query) {
@@ -795,20 +808,6 @@ function activate(context) {
   }));
   decorations.fire(undefined);
   startStatusAutoRefresh(context, runId, fs, baseFs, controls, decorations);
-  fs._entries().catch(err => {
-    if (err && err.workspaceGone) {
-      console.info('[agentflow] workspace no longer available:', err.message);
-      return;
-    }
-    console.error('[agentflow] failed to load workspace tree', err);
-  });
-  return {
-    extendMarkdownIt(markdownIt) {
-      // Task documents can contain untrusted HTML. Render it as text because
-      // the bundled Markdown preview runs on the LoopForge origin.
-      return markdownIt.set({ html: false });
-    }
-  };
 }
 
 exports.activate = activate;

@@ -209,7 +209,7 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 	if resolvedPath != "" {
 		title = "本地代码工作区：" + filepath.Base(resolvedPath)
 	}
-	run, startErr := h.engine.StartConversationWorkspace(title, nil, domain.TelemetryContext{
+	run, startErr := h.engine.StartConversationWorkspace(title, domain.TelemetryContext{
 		ProjectID:         projectID,
 		ResponsibleUserID: user.ID,
 		ExecutionPinned:   true,
@@ -231,7 +231,7 @@ func (h *assistantHandlers) bindLocalWorkspace(c *gin.Context) {
 		return
 	}
 
-	if err := h.repo.SetAssistantSessionWorkspaceRun(owner, saved.ID, run.ID, true); err != nil {
+	if err := h.repo.SetAssistantSessionWorkspaceRun(owner, saved.ID, saved.ProjectID, run.ID, true); err != nil {
 		_ = h.engine.Cancel(run.ID)
 		_ = h.engine.ReleaseConversationWorkspace(run.ID)
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})

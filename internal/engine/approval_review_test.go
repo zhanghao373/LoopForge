@@ -220,7 +220,7 @@ func TestApprovalReviewPublishesOneVersionForBothDevelopmentBranches(t *testing.
 					t.Fatalf("approved workspace file differs: %q %v", body, err)
 				}
 				for _, node := range wf.Nodes[2:] {
-					_, inputs := runnerArtifactInputs(wf, node, approved)
+					_, inputs, _ := runnerArtifactInputs(wf, node, approved)
 					found := false
 					for _, input := range inputs {
 						if strings.HasSuffix(input.Path, "/interface-contract.md") {

@@ -125,7 +125,7 @@ func TestWebChatRecoversTheSameTask(t *testing.T) {
 	first := accept("first", "")
 	second := accept("second", "")
 	other := accept("other", "parallel")
-	claimConnection(t, bridge, "initial")
+	initial := claimConnection(t, bridge, "initial")
 	executeBridgeTurn(t, bridge, "initial", first)
 	row, err := bridge.store.BotInteraction(first)
 	if err != nil || row.Status != "queued" || row.A2ARetryAt == nil || row.A2AConversation != "[]" || row.A2ATaskID != "" {
@@ -144,7 +144,7 @@ func TestWebChatRecoversTheSameTask(t *testing.T) {
 	if err != nil || row.Status != "queued" || row.A2ARetryAt == nil || row.A2ATaskID != "remote-task" {
 		t.Fatalf("temporary GetTask failure lost its remote link: status=%s err=%v", row.Status, err)
 	}
-	if err := bridge.store.ReleaseBotConnection(bridge.botID, "initial"); err != nil {
+	if err := bridge.store.ReleaseBotConnection(initial); err != nil {
 		t.Fatal(err)
 	}
 	claimConnection(t, bridge, "replacement")
@@ -197,11 +197,13 @@ func TestWebChatContinuesCancelAfterTemporaryFailure(t *testing.T) {
 	}
 }
 
-func claimConnection(t *testing.T, bridge *ChatBridge, owner string) {
+func claimConnection(t *testing.T, bridge *ChatBridge, owner string) repo.BotLease {
 	t.Helper()
-	if claimed, err := bridge.store.ClaimBotConnection(bridge.botID, owner, time.Now().UTC()); err != nil || !claimed {
+	lease, claimed, err := bridge.store.ClaimBotConnection(bridge.botID, owner)
+	if err != nil || !claimed {
 		t.Fatalf("claim connection: %t %v", claimed, err)
 	}
+	return lease
 }
 
 func makeBridgeTurnDue(t *testing.T, bridge *ChatBridge, id string) {

@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import HarnessIcon from "./HarnessIcon";
 import { SelectMenu } from "./ui";
 import { executionLocked } from "./execution-target";
+import { sandboxDriverPresentation } from "./SandboxPicker";
+import { uiText } from "./display-copy.js";
 import "./execution-machine-picker.css";
 
 export default function ExecutionMachinePicker({ chat, onManage }) {
@@ -44,6 +46,7 @@ export default function ExecutionMachinePicker({ chat, onManage }) {
     : runnerId
       ? machine?.name || runnerId
       : platformLabel;
+  const named = known && !!runnerId;
   const online =
     known &&
     (runnerId
@@ -52,16 +55,35 @@ export default function ExecutionMachinePicker({ chat, onManage }) {
         ? chat.cloudPool.online > 0
         : true);
   const labelWithAuth = authLabel ? `${label} · ${authLabel}` : label;
+  const location = !known
+    ? ""
+    : runnerId
+      ? uiText("由 Runner 在所选机器上执行", "Runs via Runner on the selected machine")
+      : uiText("由平台托管的执行环境运行", "Runs in the platform-managed execution environment");
   const title = locked
-    ? loadError || `当前会话执行机器：${labelWithAuth}。会话已绑定，后续运行始终使用此机器。`
-    : chat.machineError || `选择执行机器，发送首条消息后固定${authLabel ? `。当前认证：${authLabel}` : ""}`;
+    ? loadError || uiText(`${location}。会话已绑定到 ${label}。`, `${location}. Conversation is bound to ${label}.`)
+    : chat.machineError || uiText(`${location ? location + "。" : ""}发送首条消息后固定执行位置。`, `${location ? location + ". " : ""}Execution location locks after the first message.`);
+  const sandbox = chat.workspaceSandbox;
+  const sandboxType = sandboxDriverPresentation(sandbox?.driver);
+  const sandboxLabel = sandbox?.id ? `${sandboxType.label}-${sandbox.id}` : "";
 
   if (locked)
     return (
-      <span className="machine-context machine-fixed" title={title}>
-        <HarnessIcon name="server" size={13} interactive={false} />
-        <span>{labelWithAuth}</span>
-        <HarnessIcon name="lock" size={11} interactive={false} />
+      <span className={`machine-context machine-fixed${sandboxLabel ? " has-sandbox" : ""}`}>
+        <span className="machine-name" title={title}>
+          <HarnessIcon name="server" size={13} interactive={false} />
+          <span data-i18n-skip={named ? "" : undefined}>{labelWithAuth}</span>
+          <HarnessIcon name="lock" size={11} interactive={false} />
+        </span>
+        {sandboxLabel ? (
+          <span
+            className="machine-sandbox"
+            title={sandboxLabel}
+          >
+            <HarnessIcon name={sandboxType.icon} size={13} interactive={false} />
+            <span data-i18n-skip="">{sandbox.id}</span>
+          </span>
+        ) : null}
       </span>
     );
 
@@ -69,18 +91,22 @@ export default function ExecutionMachinePicker({ chat, onManage }) {
     ? [
         {
           id: "",
-          label: platformLabel,
+          label: "LoopForge 云端",
+          system: true,
           icon: "server",
           description:
             chat.cloudPool?.configured && !chat.cloudPool.online
               ? "暂无在线机器"
-              : sandboxLogin ? "无需连接本机" : "平台自动分配",
+              : "由平台分配和托管",
         },
-        ...(chat.machines || []).map((row) => ({
+        ...(chat.availableMachines || []).map((row) => ({
           id: row.id,
           label: row.name || row.id,
           icon: "monitor",
-          description: row.status === "online" ? "在线" : "离线，执行前需启动",
+          description: [
+            row.ownerUserId && row.ownerUserId !== chat.user?.id ? "项目共享" : "",
+            row.status === "online" ? "在线" : "离线，执行前需启动",
+          ].filter(Boolean).join(" · "),
         })),
       ]
     : [];
@@ -103,7 +129,7 @@ export default function ExecutionMachinePicker({ chat, onManage }) {
         }}
       >
         <HarnessIcon name="server" size={13} interactive={false} />
-        <span>{labelWithAuth}</span>
+        <span data-i18n-skip={named ? "" : undefined}>{label}</span>
         <i
           className={`connection-dot${online ? " online" : ""}`}
           aria-hidden="true"

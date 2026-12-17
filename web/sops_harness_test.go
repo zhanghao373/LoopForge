@@ -75,7 +75,7 @@ func TestSOPCatalogMarksFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`<span${m.failedRuns>0?' class="is-bad"':''}><b>${m.failedRuns||0}</b>失败</span>`,
+		`<span${m.failedRuns>0?' class="is-bad"':''}><b>${m.failedRuns||0}</b>${lfT('失败','Failed')}</span>`,
 	} {
 		if !strings.Contains(string(src), want) {
 			t.Fatalf("renderSOPCatalog is missing failure marker %q", want)
@@ -92,6 +92,6 @@ func TestSOPCatalogMarksFailures(t *testing.T) {
 		t.Fatal("the catalog starts with templates and the existing filters")
 	}
 	if got := strings.Count(section, `class="button primary"`); got != 1 || !strings.Contains(section, `id="newSOP" class="button primary"`) {
-		t.Fatalf("新建 SOP must be the only solid primary button on the SOP page, got %d", got)
+		t.Fatalf("新建 LOOP must be the only solid primary button on the LOOP page, got %d", got)
 	}
 }

@@ -1756,7 +1756,7 @@ func (e *Engine) invokeCodeReviewTurn(
 	}
 	repos := run.RepositoryContexts()
 	boundAssets, _, bindErr := runtime.PrepareMCPServers(assets, runtime.MCPTarget{
-		GitToken:            sb.credentialSnapshot().GitToken,
+		GitHTTPCredentials: sb.credentialSnapshot().GitHTTPCredentials, ExtraCredentials: sb.credentialSnapshot().Extra,
 		RequireCredentials:  true,
 		SSHRepositoriesOnly: len(repos) > 0 && len(sshRepositoryURLs(repos)) == len(repos),
 	})

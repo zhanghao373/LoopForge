@@ -215,10 +215,10 @@ func (b *ChatBridge) Run(ctx context.Context) {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		owner := randomID()
-		claimed, err := b.store.ClaimBotConnection(b.botID, owner, time.Now().UTC())
+		lease, claimed, err := b.store.ClaimBotConnection(b.botID, owner)
 		if err == nil && claimed {
-			err = b.runOwned(ctx, owner)
-			_ = b.store.ReleaseBotConnection(b.botID, owner)
+			err = b.runOwned(ctx, lease)
+			_ = b.store.ReleaseBotConnection(lease)
 		}
 		if err != nil && ctx.Err() == nil {
 			log.Printf("chat bridge: processing unavailable")
@@ -231,7 +231,8 @@ func (b *ChatBridge) Run(ctx context.Context) {
 	}
 }
 
-func (b *ChatBridge) runOwned(ctx context.Context, owner string) error {
+func (b *ChatBridge) runOwned(ctx context.Context, lease repo.BotLease) error {
+	owner := lease.Owner
 	if err := b.store.RequeueBridgeTurns(b.botID, owner); err != nil {
 		return err
 	}
@@ -246,7 +247,7 @@ func (b *ChatBridge) runOwned(ctx context.Context, owner string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				ok, err := b.store.RenewBotConnection(b.botID, owner, "", "", time.Now().UTC())
+				ok, err := b.store.RenewBotConnection(lease, "", "")
 				if err != nil || !ok {
 					cancel()
 					return

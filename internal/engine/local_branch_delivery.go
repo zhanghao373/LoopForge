@@ -43,7 +43,7 @@ func (e *Engine) executeLocalBranchDelivery(ctx context.Context, run domain.Run,
 		return fmt.Errorf("本地分支需要本人已升级的执行机器")
 	}
 	invocation := &domain.RunnerInvocation{RunID: run.ID, NodeID: node.ID}
-	bindRunnerRepositories(invocation, run, "", "", "")
+	bindRunnerRepositories(invocation, run, "", "")
 	task := domain.RunnerTask{
 		ID:       fmt.Sprintf("rt-%d-%s", time.Now().UnixNano(), node.ID),
 		RunnerID: runnerID, Provider: "terminal", Action: domain.RunnerTaskActionLocalBranch,

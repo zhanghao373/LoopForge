@@ -70,7 +70,7 @@ func StageRunnerLocalLogin(ctx context.Context, provider, driver string, home Ag
 		return false, nil, err
 	}
 
-	data, err := readRunnerLoginFile(filepath.Join(source, file))
+	data, err := readLocalRunnerLoginFile(filepath.Join(source, file))
 	if os.IsNotExist(err) && runtime.GOOS == "darwin" {
 		data = runnerLoginFromMacKeychain(ctx, provider, source, host)
 	}
@@ -134,7 +134,7 @@ func localCLIConfigDir(key, fallback string) string {
 	return fallback
 }
 
-func readRunnerLoginFile(path string) ([]byte, error) {
+func readLocalRunnerLoginFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
