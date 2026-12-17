@@ -116,6 +116,7 @@ function sopResourceRequirements(w){
   return rows;
 }
 function sopRunRequirements(w){
+  const personal=state.data?.capabilities?.personalExecutors;
   const nodes=w?.nodes||[],user=userById(state.currentUser?.id)||{};
   const resources=sopResourceRequirements(w);
   if(catalogGeneric(w)||(w?.tags||[]).some(tag=>tag.startsWith('generic-source:')))return resources;
