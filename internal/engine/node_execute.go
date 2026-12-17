@@ -575,12 +575,12 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			nr.Attempt++
 			nr.A2ATaskID = ""
 			nr.Guidance = ""
-		}
-		if guidedRestart {
-			nr.Activity = "正在带定向指导继续"
 			// A fresh attempt must not show the previous attempt's output next
 			// to its own error; failure paths only fill an empty Output.
 			nr.Output = ""
+		}
+		if guidedRestart {
+			nr.Activity = "正在带定向指导继续"
 		}
 		executionAttempt = nr.Attempt
 		nr.StartedAt = time.Now().UTC()
@@ -666,6 +666,13 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			}
 		}
 		e.waitApproval(runID, node, reason)
+		return
+	}
+	if node.Type == domain.LocalBranchDeliveryNode {
+		current, _ := e.repo.RunState(runID)
+		if err := e.executeLocalBranchDelivery(ctx, current, node, executionAttempt, executionGeneration); err != nil {
+			failNode(err, false)
+		}
 		return
 	}
 	current, _ := e.repo.RunProgress(runID)
@@ -1119,8 +1126,10 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			effectiveNode.ArtifactOutputs = mergeArtifactContracts(effectiveNode.ArtifactOutputs, []domain.ArtifactContract{repositoryPreview.Artifact()})
 		}
 		gates = gates[:0]
-		for _, gate := range agent.Verification {
-			gates = append(gates, verificationRun{gate: gate, onFailure: resolveGateOnFailure(gate.OnFailure, defaultFailure)})
+		if node.Verification == nil {
+			for _, gate := range agent.Verification {
+				gates = append(gates, verificationRun{gate: gate, onFailure: resolveGateOnFailure(gate.OnFailure, defaultFailure)})
+			}
 		}
 		for _, point := range agent.Interventions {
 			if point.Required && (point.Stage == "after_execution" || point.Stage == "before_publish") {
@@ -1132,7 +1141,13 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			if err = e.validateA2ANode(effectiveNode, agent, append(gates, verifiers...)); err != nil {
 				break
 			}
-			manifest, inputs, stale := runnerArtifactInputs(wf, effectiveNode, current)
+			// Remote A2A requests carry document bodies, not just file metadata.
+			fullRun, found := e.repo.RunState(runID)
+			if !found {
+				err = errors.New("A2A source run unavailable")
+				break
+			}
+			manifest, inputs, stale := runnerArtifactInputs(wf, effectiveNode, fullRun)
 			if len(stale) > 0 {
 				err = fmt.Errorf("A2A input artifacts unavailable: %v", stale)
 				break

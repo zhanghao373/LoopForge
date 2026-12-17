@@ -10,9 +10,17 @@ import (
 )
 
 func BuildPrompt(policy domain.RunEvalPolicy, facts domain.RunEvalFacts, languages ...locale.Language) (system, user string) {
+	return BuildPromptWithFeedback(policy, facts, "", languages...)
+}
+
+func BuildPromptWithFeedback(policy domain.RunEvalPolicy, facts domain.RunEvalFacts, feedback string, languages ...locale.Language) (system, user string) {
+	raw, _ := json.Marshal(struct {
+		domain.RunEvalFacts
+		Feedback string `json:"feedback,omitempty"`
+	}{facts, strings.TrimSpace(feedback)})
 	policy = domain.EffectiveRunEvalPolicy(policy)
 	if len(languages) > 0 && languages[0] == locale.English {
-		return englishPrompt(policy, facts)
+		return englishPrompt(policy, raw)
 	}
 	var b strings.Builder
 	b.WriteString("你是 AgentFlow 的 LOOP Run 评测员。根据提供的结构化 facts 和压缩 trace digest，按平台规则给这次 run 打分，并给出可落地的改进建议。\n")
@@ -39,7 +47,6 @@ func BuildPrompt(policy domain.RunEvalPolicy, facts domain.RunEvalFacts, languag
 	for _, dim := range policy.Dimensions {
 		b.WriteString(fmt.Sprintf("- %s（%s，权重 %d）：%s\n", dim.ID, dim.Name, dim.Weight, dim.Question))
 	}
-	raw, _ := json.Marshal(facts)
 	return b.String(), "评测这次 LOOP run。facts=" + string(raw)
 }
 

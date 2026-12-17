@@ -8,7 +8,7 @@ import (
 	"agentflow/internal/domain"
 )
 
-func englishPrompt(policy domain.RunEvalPolicy, facts domain.RunEvalFacts) (string, string) {
+func englishPrompt(policy domain.RunEvalPolicy, raw []byte) (string, string) {
 	var b strings.Builder
 	b.WriteString("You evaluate a LoopForge LOOP run from its structured facts and trace digest. Write the findings, summary and recommendations in English. Return a single JSON object and no Markdown.\n")
 	scores := make(map[string]int, len(policy.Dimensions))
@@ -46,6 +46,5 @@ Dimensions:
 		}
 		fmt.Fprintf(&b, "- %s (%s, weight %d): %s\n", dim.ID, dim.Name, dim.Weight, dim.Question)
 	}
-	raw, _ := json.Marshal(facts)
 	return b.String(), "Evaluate this LOOP run. facts=" + string(raw)
 }

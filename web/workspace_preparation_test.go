@@ -54,7 +54,7 @@ func TestIDEStartupReusesPreparedEnvironment(t *testing.T) {
 const assert = require('node:assert/strict');
 const { createDOM } = require('./hui_fake_dom.js');
 
-async function openIDE({ status, readOnly = false, preparation, language, editorReady, restore = false, tree }) {
+async function openIDE({ status, readOnly = false, preparation, language, editorReady, workbenchReady, restore = false, tree }) {
   const dom = createDOM();
   const { document, window } = dom;
   const host = dom.html('<div id="workbench"></div>');
@@ -79,7 +79,7 @@ async function openIDE({ status, readOnly = false, preparation, language, editor
     startWorkbench = () => start({
       create() {},
       commands: { executeCommand: command => {
-        if (command === 'agentflow.workspaceReady') return editorReady?.();
+        if (command === 'agentflow.workspaceReady') return editorReady?.() ?? workbenchReady;
         commands.push(command);
       } }
     }, { URI: { from: value => value, parse: value => value } });
@@ -138,11 +138,11 @@ async function openIDE({ status, readOnly = false, preparation, language, editor
   assert.doesNotMatch(warm.status.textContent, /可编辑/, 'the toolbar must not claim Editable before the files are shown');
   warm.startWorkbench();
   await warm.settle();
-  assert.ok(warm.host.querySelector('.vscode-boot'), 'keep the loading indicator while the workbench opens');
+  assert.ok(warm.document.querySelector('.vscode-boot'), 'keep the loading indicator while the workbench opens');
   assert.equal(warm.terminal.disabled, true);
   finishStartup();
   await warm.settle();
-  assert.equal(warm.host.querySelector('.vscode-boot'), null);
+  assert.equal(warm.document.querySelector('.vscode-boot').hidden, true);
   assert.equal(warm.terminal.disabled, false);
   assert.match(warm.status.textContent, /任务 IDE · 可编辑/);
   warm.terminal.onclick();
@@ -218,8 +218,8 @@ async function openIDE({ status, readOnly = false, preparation, language, editor
   await failed.settle();
   failStartup(new Error('Cannot open workbench'));
   await failed.settle();
-  assert.equal(failed.host.querySelector('.vscode-boot'), null);
-  assert.match(failed.host.querySelector('.vscode-error').textContent, /Cannot open workbench/);
+  assert.equal(failed.document.querySelector('.vscode-boot'), null);
+  assert.match(failed.document.querySelector('.vscode-error').textContent, /Cannot open workbench/);
   const restored = await openIDE({ readOnly: true, restore: true });
   assert.deepEqual(restored.restoreMethods, ['POST', 'GET'], 'wait for a recoverable workspace before opening the editor');
   restored.startWorkbench();

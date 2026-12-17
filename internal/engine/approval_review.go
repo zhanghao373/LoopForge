@@ -198,6 +198,11 @@ func approvalWorkspaceFiles(run domain.Run, nodeID string) []approvalWorkspaceFi
 	for _, artifact := range latestInputArtifacts(run.Artifacts, current, upstream) {
 		rel := approvalArtifactPath(artifact)
 		producer := run.Nodes[artifact.NodeID]
+		// A2A outputs live in the artifact store. A file at the same path
+		// in the local workspace is not a revision of that remote output.
+		if producer != nil && producer.A2ATaskID != "" {
+			continue
+		}
 		if rel == "" || owners[rel].ID != artifact.ID || producer == nil || producer.Status != "succeeded" && artifact.NodeID != nodeID ||
 			!strings.HasPrefix(artifact.MediaType, "text/") || !approvalArtifactText(artifact.Content) {
 			continue

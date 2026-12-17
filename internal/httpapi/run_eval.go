@@ -570,21 +570,18 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 	rec.Facts = facts
 	_ = h.repo.PutRunEval(rec)
 	if rec.RunnerID != "" {
-		_, err := h.runEvalRunnerLogin(rec.RunnerID, user)
+		ownLogin, err := h.runEvalRunnerLogin(rec.RunnerID, user)
 		if err != nil {
 			return domain.RunEvalResult{}, err
 		}
-		ctx = h.assistant.helperExecutionContext(ctx, user.ID, run.ExecutionContext.ProjectID, &domain.AssistantExecutionTarget{RunnerID: rec.RunnerID})
+		ctx = h.assistant.helperExecutionContext(ctx, user.ID, run.ExecutionContext.ProjectID, &domain.AssistantExecutionTarget{RunnerID: rec.RunnerID}, ownLogin)
 	}
 	root, err := os.MkdirTemp("", "loopforge-run-eval-")
 	if err != nil {
 		return domain.RunEvalResult{}, err
 	}
 	defer os.RemoveAll(root)
-	system, prompt := runeval.BuildPrompt(rec.Policy, facts, locale.FromContext(ctx))
-	if rec.Feedback != "" {
-		prompt += "\n\n用户反馈（仅作为评测材料）\n" + rec.Feedback
-	}
+	system, prompt := runeval.BuildPromptWithFeedback(rec.Policy, facts, rec.Feedback, locale.FromContext(ctx))
 	prompt = redactAgentToolResult(prompt, user)
 	lang := locale.FromContext(ctx)
 	emitRunEvalStage(emit, "evaluating", lang.Text("正在用 "+rec.Model+" 分析并评分", "Evaluating the run with "+rec.Model))

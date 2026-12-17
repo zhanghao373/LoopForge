@@ -503,7 +503,7 @@
       window.require(['vs/workbench/workbench.web.main','vs/base/common/uri'],async (workbench,uriMod)=>{
         if (!pending) return;
         try {
-          disposable = createWorkbench(workbench,uriMod,workspaceReadOnly,repositories,workspaceChanges);
+          disposable = createWorkbench(workbench,uriMod,workspaceReadOnly,repositories,workspaceChanges,localSnapshot,isolatedLocalSources);
           await workbench.commands.executeCommand('agentflow.workspaceReady');
           if (!pending) return;
           pending = false;
@@ -524,7 +524,7 @@
     showError(t('VS Code 启动失败','Could not start VS Code'),err?.message || String(err));
   });
 
-  function createWorkbench(workbench,uriMod,workspaceReadOnly,repositories,workspaceChanges) {
+  function createWorkbench(workbench,uriMod,workspaceReadOnly,repositories,workspaceChanges,localSnapshot,isolatedLocalSources) {
       const URI = uriMod.URI;
       const folderUri = URI.from({
         scheme: 'agentflow',

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 
 func TestLocalBranchDeliveryRunsAfterAcceptanceAndDelivery(t *testing.T) {
 	workflow := domain.WorkflowDefinition{
-		ID: "local-branch-test", Name: "Local branch", SandboxProfileID: "local",
+		ID: "local-branch-test", Name: "Local branch", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "accept", Name: "Acceptance", Type: "approval", MaxAttempts: 1},
 			{ID: "delivery", Name: "Delivery", Type: "approval", MaxAttempts: 1},
@@ -18,6 +19,9 @@ func TestLocalBranchDeliveryRunsAfterAcceptanceAndDelivery(t *testing.T) {
 		Edges: []domain.WorkflowEdge{edge("accept", "delivery")},
 	}
 	worker, store := parallelTestEngine(t, workflow)
+	worker.WorkspaceCheckpointTransport = func(_ context.Context, _ domain.Run, _ domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
+		return domain.RunnerWorkspaceResponse{Status: 404}, nil
+	}
 	runner := domain.Runner{
 		ID: "local-delivery-runner", Name: "Mac", OwnerUserID: 1, Status: domain.RunnerStatusOnline,
 		RunnerVersion: domain.RunnerVersionLocalBranchDelivery,

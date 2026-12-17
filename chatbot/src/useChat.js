@@ -1267,12 +1267,13 @@ export function useChat() {
         steeringRef.current = null;
         setSteering(null);
       }
-      const turnEnded = e.status === 409 &&
+      const reviewConflict = !!conversation?.reviewNodeId && /^(当前没有进行中的回复|当前回复已收到引导，正在切换)$/.test(e.message);
+      const turnEnded = reviewConflict || e.status === 409 &&
         /^(当前没有进行中的回复|这一轮已经结束，请重新发送|生成已结束或不存在)$/.test(e.message);
       const held = e instanceof ComposerModelError || (!turnEnded && e.status >= 400 && e.status < 500);
       if (fromQueue || !conversation?.reviewNodeId || turnEnded) setQueues((old) => restoreQueued(old, id, item, held));
       if (!turnEnded && currentId.current === id) setError(e.message);
-      return false;
+      return reviewConflict && !fromQueue;
     }
   }
   async function send({

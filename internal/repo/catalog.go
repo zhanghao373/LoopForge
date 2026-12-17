@@ -773,9 +773,6 @@ func (r *CatalogRepo) putWorkflow(v domain.WorkflowDefinition, publishing bool) 
 	}
 	v = normalizeWorkflowDefinition(v)
 	v.VerifierSnapshots = nil
-	if strings.TrimSpace(v.SandboxProfileID) == "" {
-		v.SandboxProfileID = "local"
-	}
 	if publishing || v.Status == "published" {
 		if err := domain.ValidateWorkflowDAG(v); err != nil {
 			return err

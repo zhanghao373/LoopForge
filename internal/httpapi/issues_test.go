@@ -250,7 +250,7 @@ func TestIssueDispatchUsesChosenRepositoryAndInputOnlyForThisRun(t *testing.T) {
 	operator := domain.User{ID: 88, LoginName: "operator"}
 	project := domain.Project{ID: "ownerless-source-picker", Name: "Ownerless project",
 		Members: []domain.ProjectMember{{UserID: operator.ID, Role: "member"}}}
-	workflow := domain.WorkflowDefinition{ID: "source-picker", ProjectID: project.ID, Name: "Source picker", SandboxProfileID: "local",
+	workflow := domain.WorkflowDefinition{ID: "source-picker", ProjectID: project.ID, Name: "Source picker", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "accept", Name: "Acceptance", Type: "approval"}}}
 	issue := domain.Issue{ID: "issue-source-picker", ProjectID: project.ID, Title: "Run with a different source",
 		Description: "Default description from the saved issue",

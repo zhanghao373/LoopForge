@@ -1035,12 +1035,20 @@ function approvalCardHTML(r){
   const keyHTML=issue&&!alignRun?`<code class="ap-key">${escapeHTML(key)}</code>`:`<span class="ap-key">${escapeHTML(key)}</span>`;
   const sep='<span class="ap-sep" aria-hidden="true">·</span>';
   const sideButton=issue?`<button class="button ghost small" data-open-issue="${escapeHTML(issue.id)}">打开需求</button>`:`<button class="button ghost small" data-open-logs="${escapeHTML(r.id)}">${alignRun?'查看对齐详情':'排查日志'}</button>`;
+  const artifacts=r.pauseRequested?[]:approvalReviewArtifacts(r,nodeId),nodeRun=r.nodes?.[nodeId];
+  const sharedWorkspace=r.executionContext?.workspaceRunId&&r.executionContext.workspaceRunId!==r.id;
+  const reviewButton=!canDecideRun(r)?'':!r.pauseRequested&&isCodeReviewWorkflowNode(node)&&!(Date.parse(r.workspaceCleanedAt)>0)
+    ?`<button type="button" class="button ghost small" data-open-code-review="${escapeHTML(r.id)}" data-node="${escapeHTML(nodeId)}">代码评审台</button>`
+    :!r.pauseRequested&&r.executionContext?.projectId&&!sharedWorkspace&&!(Date.parse(r.workspaceCleanedAt)>0)&&
+    artifacts.some(a=>a.mediaType?.startsWith('text/')&&a.name!=='repository-patch'&&a.name!=='decision')
+    ?`<button type="button" class="button ghost small" data-ap-chat="${escapeHTML(r.id)}" data-node="${escapeHTML(nodeId)}">AI 交互</button>`:'';
+  const crSummary=r.__crSummary?`<div class="at-cr-summary"><span class="hui-badge" data-size="sm" data-tone="${r.__crSummary.openThreads?'warn':'success'}"><span class="hui-badge-label">未决线程 ×${r.__crSummary.openThreads}</span></span><span class="hui-badge" data-size="sm" data-tone="info"><span class="hui-badge-label">待确认修复 ×${r.__crSummary.fixedThreads}</span></span>${r.__crSummary.crossPasses?`<span class="hui-badge" data-size="sm" data-tone="accent"><span class="hui-badge-label">交叉审查 ×${r.__crSummary.crossPasses}</span></span>`:''}</div>`:'';
   const more=canDecideRun(r)?`<div class="ap-more"><button type="button" class="ap-more-toggle" data-ap-more title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${huiIcon('more-horizontal')}</button><div class="ap-more-menu" role="menu" hidden><button type="button" class="ap-menu-item danger" role="menuitem" data-cancel-run="${escapeHTML(r.id)}">${huiIcon('close')}<span>取消流程</span></button></div></div>`:'';
   const decision=r.pauseRequested?(canDecideRun(r)?pausedRunPanelHTML(r):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],r)):humanDecisionPanelHTML(r.id,nodeId,r.nodes?.[nodeId],node,r.workflowSnapshot?.nodes||[],r);
   const overdue=approvalOverdue(r,nodeId);
   const noteKey=`${approvalKey(r.id,nodeId)}:${r.nodes?.[nodeId]?.attempt??0}:${r.pauseRequested?'paused':'waiting'}`;
   const stepName=workflowStepDisplayName(r.workflowSnapshot,node);
-  return `<div class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}" data-ap-note-key="${escapeHTML(noteKey)}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b ${titleAttribute}>${escapeHTML(title)}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${approvalStepMetaHTML(r.pauseRequested,stepName)}${sep}<span${overdue?' class="approval-overdue"':''} data-i18n-data>${waitingForText(r,nodeId)}</span></div></div><div class="ap-side">${sideButton}${!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
+  return `<div class="ap-card${approvalSelectable(r)&&approvalSelection().has(approvalKey(r.id,waitingNodeId(r)))?' is-selected':''}" data-ap-context="${escapeHTML(approvalKey(r.id,nodeId))}"${nodeRun?` data-ap-attempt="${Number(nodeRun.attempt)||0}" data-ap-rework="${Number(nodeRun.reworkCount)||0}"`:''} data-ap-note-key="${escapeHTML(noteKey)}"><div class="ap-card-head">${approvalSelectBoxHTML(r)}<div class="ap-main"><div class="ap-head"><b ${titleAttribute}>${escapeHTML(title)}</b>${approvalStatusBadgeHTML(r.pauseRequested)}</div><div class="ap-meta">${keyHTML}${sep}${approvalStepMetaHTML(r.pauseRequested,stepName)}${sep}<span${overdue?' class="approval-overdue"':''} data-i18n-data>${waitingForText(r,nodeId)}</span></div>${crSummary}</div><div class="ap-side">${sideButton}${reviewButton}${!r.pauseRequested?refreshRunSOPButtonHTML(r):''}${more}</div></div>${decision?`<div class="ap-body">${decision}</div>`:''}</div>`;
 }
 function closeApprovalMoreMenus(except){
   document.querySelectorAll('#approvalsView .ap-more.is-open').forEach(more=>{
@@ -1202,6 +1210,27 @@ async function renderApprovals(background=false){
   const updated=$('#approvalLiveState [data-updated]');if(updated)updated.textContent=`更新于 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`;
   updateApprovalBadge();
   paintApprovalReminderButton();
+  renderAttentionAmbientBar(runningChats,runningRuns);
+
+  const filterBar=$('#attentionFilterBar');
+  const activeFilter=state.attentionFilter||'all';
+  if(filterBar){
+    if(totalAttention>0||activeFilter!=='all'){
+      const tabs=[
+        ['all',`全部待处理 (${totalAttention})`],
+        ['decisions',`待拍板 (${decisionCount})`],
+        ['exceptions',`异常需介入 (${exceptionCount})`],
+        ['receipts',`完成回执 (${receiptCount})`],
+      ];
+      filterBar.hidden=false;
+      filterBar.innerHTML=tabs.map(([id,label])=>`<button type="button" role="tab" class="at-filter-tab${activeFilter===id?' active':''}" aria-selected="${activeFilter===id}" data-at-filter="${id}">${escapeHTML(label)}</button>`).join('');
+      filterBar.querySelectorAll('[data-at-filter]').forEach(btn=>btn.onclick=()=>{state.attentionFilter=btn.dataset.atFilter;renderApprovals(true)});
+    }else{
+      filterBar.hidden=true;
+      filterBar.innerHTML='';
+    }
+  }
+
   const overdue=items.filter(run=>approvalOverdue(run)).length;
   $('#approvalStats').innerHTML=`<span class="issue-stat"><b>${items.length}</b> 条待确认</span>${overdue?`<span class="issue-stat approval-overdue" data-i18n-data>${lfT(`${overdue} 条等待超过 1 小时`,`${overdue} waiting at least an hour`)}</span>`:''}`;
   state.approvalItems=items;pruneApprovalSelection(items);
@@ -1221,7 +1250,20 @@ async function renderApprovals(background=false){
       start:field.selectionStart,end:field.selectionEnd,direction:field.selectionDirection
     });
   });
-  host.innerHTML=items.map(approvalCardHTML).join('')||`<div class="approval-empty"><div class="empty-box"><span class="ap-empty-icon">${huiIcon('check')}</span><b>没有需要你拍板的需求</b><p>流程停在人工确认节点时会出现在这里。</p></div></div>`;
+  const renderedCards=[];
+  if(activeFilter==='all'||activeFilter==='decisions'){
+    chatApprovals.forEach(entry=>renderedCards.push(chatApprovalCardHTML(entry)));
+    items.forEach(r=>renderedCards.push(approvalCardHTML(r)));
+  }
+  if(activeFilter==='all'||activeFilter==='exceptions'){
+    failedRuns.forEach(r=>renderedCards.push(failedRunAttentionCardHTML(r)));
+    failedChats.forEach(s=>renderedCards.push(failedChatAttentionCardHTML(s)));
+  }
+  if(activeFilter==='all'||activeFilter==='receipts'){
+    unreadChats.forEach(s=>renderedCards.push(unreadChatReceiptCardHTML(s)));
+  }
+
+  host.innerHTML=renderedCards.join('')||`<div class="approval-empty"><div class="empty-box"><span class="ap-empty-icon">${huiIcon('check')}</span><b>没有需要你拍板的需求</b><p>流程停在人工确认节点时会出现在这里。</p></div></div>`;
   host.querySelectorAll('[data-ap-note-key]').forEach(card=>{
     const draft=drafts.get(card.dataset.apNoteKey);
     const field=card.querySelector('[data-human-context]');
@@ -1231,6 +1273,13 @@ async function renderApprovals(background=false){
       field.focus({preventScroll:true});
       field.setSelectionRange(draft.start,draft.end,draft.direction);
     }
+  });
+  const byRun=new Map(items.map(run=>[run.id,run]));
+  host.querySelectorAll('[data-ap-chat]').forEach(button=>button.onclick=()=>openApprovalReview(byRun.get(button.dataset.apChat),button.dataset.node,button));
+  host.querySelectorAll('[data-ap-artifact]').forEach(link=>link.onclick=event=>{
+    if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+    event.preventDefault();
+    previewArtifact(byRun.get(link.dataset.apRun),link.dataset.apArtifact,link,link.dataset.apReviewNode);
   });
   host.querySelectorAll('[data-open-issue]').forEach(b=>b.onclick=()=>openIssueDetail(b.dataset.openIssue,'sop'));
   host.querySelectorAll('[data-open-logs]').forEach(b=>b.onclick=()=>openRunFromId(b.dataset.openLogs,{forceRuns:true}));

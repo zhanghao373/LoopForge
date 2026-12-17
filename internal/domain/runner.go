@@ -523,7 +523,7 @@ func DefaultRuntimeAuthMode(provider string) string {
 // CLIs with reusable account authentication default to local login. Other
 // CLIs always use the responsible user's personal credential.
 func (r Runner) RuntimeAuthMode(provider string) string {
-	if IsAgentCLIKind(provider) && !SupportsRunnerLogin(provider) {
+	if IsAgentCLIKind(provider) && !SupportsRunnerLocalAuth(provider) {
 		return RuntimeAuthPersonal
 	}
 	provider = strings.TrimSpace(provider)
@@ -543,7 +543,7 @@ func (r Runner) RuntimeAuthMode(provider string) string {
 
 // RuntimeAuthModeForUser keeps a user-bound machine's account login with its owner.
 func (r Runner) RuntimeAuthModeForUser(provider string, userID int64) string {
-	if r.OwnerUserID > 0 && r.OwnerUserID != userID && SupportsRunnerLogin(provider) {
+	if r.OwnerUserID > 0 && r.OwnerUserID != userID && SupportsRunnerLocalAuth(provider) {
 		return RuntimeAuthPersonal
 	}
 	return r.RuntimeAuthMode(provider)

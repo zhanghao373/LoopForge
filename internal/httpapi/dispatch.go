@@ -58,7 +58,7 @@ type issueDispatchPlan struct {
 	execution    domain.TelemetryContext
 }
 
-func loadIssueForDispatch(d *deps, issueID string, afterReopen bool, lang locale.Language) (domain.Issue, int64, error) {
+func loadIssueForDispatch(d *deps, issueID string, afterReopen bool, lang locale.Language, launch *issueSOPLaunch) (domain.Issue, int64, error) {
 	issue, ok := d.repo.Issue(issueID)
 	if !ok {
 		return domain.Issue{}, 0, HTTPError{http.StatusNotFound, "issue not found"}
@@ -69,6 +69,10 @@ func loadIssueForDispatch(d *deps, issueID string, afterReopen bool, lang locale
 	}
 	if reason := domain.IssuePrerequisitesBlockedReason(d.repo.UnmetIssuePrerequisites(issue), lang); reason != "" {
 		return domain.Issue{}, 0, HTTPError{http.StatusConflict, reason}
+	}
+	// Explicit launches already checked project write access and runner ownership.
+	if launch != nil && launch.Execution.ResponsibleUserID > 0 {
+		return issue, launch.Execution.ResponsibleUserID, nil
 	}
 	responsible, err := d.repo.ResponsibleUser(issue)
 	if err != nil {
@@ -265,11 +269,11 @@ func issueRunInput(issue domain.Issue, agreed string, languages ...locale.Langua
 }
 
 func dispatchIssue(d *deps, req dispatchRequest) (domain.Task, error) {
-	issue, responsibleUserID, err := loadIssueForDispatch(d, req.IssueID, false, locale.Language(req.Language))
+	issue, responsibleUserID, err := loadIssueForDispatch(d, req.IssueID, false, locale.Language(req.Language), req.Launch)
 	if err != nil {
 		return domain.Task{}, err
 	}
-	if issue.AssigneeUserID == 0 {
+	if issue.AssigneeUserID == 0 && req.Launch == nil {
 		issue, err = d.repo.PatchIssue(issue.ID, func(current *domain.Issue) error {
 			if current.AssigneeUserID == 0 {
 				current.AssigneeUserID = responsibleUserID

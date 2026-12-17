@@ -35,7 +35,7 @@ func TestCodeReviewHTTPMultiBackendFlow(t *testing.T) {
 	wf := domain.WorkflowDefinition{
 		ID:               "wf-http-cr",
 		Name:             "HTTP PR 评审",
-		SandboxProfileID: "local",
+		SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{
 				ID:              "code-review",

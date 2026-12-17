@@ -11,7 +11,7 @@ import (
 
 func TestVerifierSnapshotsAndRunsScriptBeforeReview(t *testing.T) {
 	wf := domain.WorkflowDefinition{
-		ID: "verifier-snapshot", Name: "Verifier snapshot", ProjectID: "p", SandboxProfileID: "local",
+		ID: "verifier-snapshot", Name: "Verifier snapshot", ProjectID: "p", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "approve", Name: "Confirm", Type: "approval"},
 			scriptNode("test", "printf 'approved evidence' > evidence.txt"),
@@ -111,7 +111,7 @@ func TestVerifierSnapshotsAndRunsScriptBeforeReview(t *testing.T) {
 
 func TestVerifierConfigurationOverridesLegacyRoleGate(t *testing.T) {
 	wf := domain.WorkflowDefinition{
-		ID: "verifier-legacy", Name: "Legacy role gate", ProjectID: "p", SandboxProfileID: "local",
+		ID: "verifier-legacy", Name: "Legacy role gate", ProjectID: "p", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "work", Name: "Work", Type: "agent", AgentID: "legacy-role", MaxAttempts: 1}},
 	}
 	e, store := parallelTestEngine(t, wf)
@@ -164,7 +164,7 @@ func TestVerifierConfigurationOverridesLegacyRoleGate(t *testing.T) {
 
 func TestVerifierRoundRunsScriptsConcurrentlyAndAggregatesFailures(t *testing.T) {
 	wf := domain.WorkflowDefinition{
-		ID: "verifier-concurrent", Name: "Parallel verification", ProjectID: "p", SandboxProfileID: "local",
+		ID: "verifier-concurrent", Name: "Parallel verification", ProjectID: "p", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{scriptNode("verify", "true"), scriptNode("deliver", "true")},
 		Edges: []domain.WorkflowEdge{edge("verify", "deliver")},
 	}
@@ -206,7 +206,7 @@ func TestVerifierRoundRunsScriptsConcurrentlyAndAggregatesFailures(t *testing.T)
 
 func TestVerifierSelfCorrectionRepeatsAllModelOnlyChecks(t *testing.T) {
 	wf := domain.WorkflowDefinition{
-		ID: "verifier-recheck", Name: "Verification retry", ProjectID: "p", SandboxProfileID: "local",
+		ID: "verifier-recheck", Name: "Verification retry", ProjectID: "p", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "work", Name: "Work", Type: "agent", AgentID: "repair-role", MaxAttempts: 1},
 			scriptNode("deliver", "true"),

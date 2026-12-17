@@ -159,7 +159,7 @@ func TestRetryWaitingNodeWhileParallelSiblingRuns(t *testing.T) {
 func testRetryWaitingNodeWhileParallelSiblingRuns(t *testing.T, split bool) {
 	t.Helper()
 	release := filepath.Join(t.TempDir(), "release-frontend")
-	wf := domain.WorkflowDefinition{ID: "parallel-review-retry", Name: "parallel review retry", SandboxProfileID: "local",
+	wf := domain.WorkflowDefinition{ID: "parallel-review-retry", Name: "parallel review retry", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			scriptNode("backend", "true"),
 			{ID: "backend-review", Name: "backend review", Type: "approval", MaxAttempts: 1},

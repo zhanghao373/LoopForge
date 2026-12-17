@@ -928,7 +928,11 @@ func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []do
 		}
 		// Browsing must never take .git/index.lock: a concurrent preparation
 		// or commit would otherwise fail with "index.lock: File exists".
-		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"}
+		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+		if repository.label != "" && runnerWorkspaceDiffRef(base) != "HEAD" {
+			args = append(args, "--src-prefix=a/"+repository.label+"/", "--dst-prefix=b/"+repository.label+"/")
+		}
+		args = append(args, runnerWorkspaceDiffRef(base), "--")
 		if rel != "" {
 			args = append(args, filepath.FromSlash(rel))
 		}
@@ -970,12 +974,13 @@ func runnerReadWorkspaceBaseFile(ctx context.Context, root string, repositories 
 		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
 			continue
 		}
-		// The base is HEAD's blob. A path HEAD never had (untracked, or
+		object := runnerWorkspaceDiffRef(base) + ":" + filepath.ToSlash(rel)
+		// A path missing in the original snapshot (untracked, or
 		// registered with `git add -N` by a node) has an empty base.
-		if _, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-e", "HEAD:"+filepath.ToSlash(rel)); err != nil {
+		if _, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-e", object); err != nil {
 			return "", false, nil
 		}
-		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", "HEAD:"+filepath.ToSlash(rel))
+		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", object)
 		if err != nil {
 			return "", false, fmt.Errorf("read base file: %w", err)
 		}

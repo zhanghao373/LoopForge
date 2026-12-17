@@ -368,11 +368,42 @@ func (h issuesHandlers) dispatchIssueRoute(c *gin.Context, issue domain.Issue) {
 	req := dispatchRequest{
 		Language: string(locale.Request(c.Request)),
 		IssueID:  issue.ID, WorkflowID: request.WorkflowID, Rerun: request.Rerun, TriggerUserID: triggerUserID,
-		Clarification:  request.Clarification,
+		Input: request.Input, Clarification: request.Clarification,
 		WorkspaceRunID: dispatchConversationWorkspace(h.deps, c.Request, triggerUserID, issue.ProjectID),
 	}
+	if request.Execution != nil {
+		wf, found := h.repo.Workflow(strings.TrimSpace(request.WorkflowID))
+		if !found || !catalogCanUseWorkflowInProject(wf, issue.ProjectID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请选择当前项目可使用的 SOP"})
+			return
+		}
+		if reason := issue.ExecutionBlockedReason(); reason != "" {
+			c.JSON(http.StatusConflict, gin.H{"error": reason})
+			return
+		}
+		if !h.requireProjectWriter(c, issue.ProjectID) {
+			return
+		}
+		wf, err := wf.SelectNodes(request.DisabledNodeIDs)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		repositoryID := strings.TrimSpace(request.RepositoryID)
+		if repositoryID != "" && request.UseIssueRepositories ||
+			len(request.Execution.localSources()) > 0 && (repositoryID != "" || request.UseIssueRepositories) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "只可选择一种代码来源"})
+			return
+		}
+		execution, err := h.runs.resolveSOPLaunch(c.Request.Context(), *request.Execution, issue.ProjectID, wf, triggerUserID)
+		if err != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		req.Launch = &issueSOPLaunch{Workflow: wf, Execution: execution, RepositoryID: repositoryID, UseIssueRepositories: request.UseIssueRepositories}
+	}
 	if c.FullPath() == "/api/issues/:id/dispatch-preflight" {
-		issue, responsibleUserID, err := loadIssueForDispatch(h.deps, issue.ID, request.Reopen, locale.Language(req.Language))
+		issue, responsibleUserID, err := loadIssueForDispatch(h.deps, issue.ID, request.Reopen, locale.Language(req.Language), req.Launch)
 		if err != nil {
 			respond(c, err)
 			return

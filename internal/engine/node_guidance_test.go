@@ -14,7 +14,7 @@ import (
 )
 
 func TestNodeGuidanceResumesOnlySelectedRunnerTask(t *testing.T) {
-	wf := domain.WorkflowDefinition{ID: "guided-parallel", Name: "Parallel guidance", SandboxProfileID: "local",
+	wf := domain.WorkflowDefinition{ID: "guided-parallel", Name: "Parallel guidance", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "frontend", Name: "Frontend", Type: "agent", AgentID: "frontend-role", MaxAttempts: 1},
 			{ID: "backend", Name: "Backend", Type: "agent", AgentID: "backend-role", MaxAttempts: 1},

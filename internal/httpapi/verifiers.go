@@ -111,11 +111,11 @@ func (h *assistantHandlers) reviewVerifier(ctx context.Context, run domain.Run, 
 		if !exists {
 			return engine.VerifierVerdict{}, fmt.Errorf("找不到模型评审的执行机器")
 		}
-		_, err := verifierRunnerLogin(runner, user, review.ExecutorID, run.ExecutionContext.ExecutionPool != domain.ExecutionModeCloud)
+		ownLogin, err := verifierRunnerLogin(runner, user, review.ExecutorID, run.ExecutionContext.ExecutionPool != domain.ExecutionModeCloud)
 		if err != nil {
 			return engine.VerifierVerdict{}, err
 		}
-		ctx = h.helperExecutionContext(ctx, user.ID, run.ExecutionContext.ProjectID, &domain.AssistantExecutionTarget{RunnerID: runnerID})
+		ctx = h.helperExecutionContext(ctx, user.ID, run.ExecutionContext.ProjectID, &domain.AssistantExecutionTarget{RunnerID: runnerID}, ownLogin)
 	} else if key, _ := assistantEngineCredential(user, review.ExecutorID); strings.TrimSpace(key) == "" {
 		return engine.VerifierVerdict{}, fmt.Errorf("请为模型评审配置 %s 凭证，或使用已登录对应 CLI 的执行机器", assistantEngineLabel(review.ExecutorID))
 	}

@@ -87,7 +87,7 @@ func newA2ASOP(t *testing.T, endpoint, token string) (*Engine, *repo.Store, doma
 	}
 	verify := scriptNode("verify", "grep -F Reviewed .agentflow/inputs/review/report.md")
 	wf := domain.WorkflowDefinition{
-		ID: "remote-review", Name: "remote review", SandboxProfileID: "local",
+		ID: "remote-review", Name: "remote review", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{prepare, review, verify},
 		Edges: []domain.WorkflowEdge{edge("prepare", "review"), edge("review", "verify")},
 	}

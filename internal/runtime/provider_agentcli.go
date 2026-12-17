@@ -194,7 +194,7 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 	var argv []string
 	acp := input != nil && input.ACPPrompt != nil
 	readOnly := o.Chat && !o.Workspace
-	options := AgentCLIOptions{Model: model, Effort: effort, ReadOnly: readOnly}
+	options := AgentCLIOptions{Model: model, Effort: effort, ReadOnly: readOnly, ReviewOnly: o.ReviewOnly}
 	if input != nil {
 		options.PromptFile = input.promptFile
 	}
@@ -225,11 +225,14 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 		}
 		argv = append(argv, promptArgs...)
 	case AgentCLICursor:
-		// Chat relies on the deny rules of .cursor/cli-config.json; --force
-		// still approves the MCP tools.
-		argv = []string{binary, "-p", "--output-format", "stream-json", "--stream-partial-output", "--trust", "--force", "--approve-mcps"}
+		argv = []string{binary, "-p", "--output-format", "stream-json", "--stream-partial-output", "--trust"}
 		if acp {
-			argv = []string{binary, "--trust", "--force", "--approve-mcps"}
+			argv = []string{binary, "--trust"}
+		}
+		if o.ReviewOnly {
+			argv = append(argv, "--mode", "ask")
+		} else {
+			argv = append(argv, "--force", "--approve-mcps")
 		}
 		if model != "" {
 			// ApplyAgentCLICredential re-resolves this against the owner's

@@ -75,7 +75,7 @@ func TestQAGateReworkRoutesSelectedBranches(t *testing.T) {
 			if tc.reviewUsed {
 				putAgent("review-role", "[[mock:gate=rework,pass]]")
 			}
-			workflow := domain.WorkflowDefinition{ID: "qa-rework", Name: "QA rework", SandboxProfileID: "local", Tags: []string{domain.SelectableWorkflowNodesTag}}
+			workflow := domain.WorkflowDefinition{ID: "qa-rework", Name: "QA rework", SandboxProfileID: "test-native", Tags: []string{domain.SelectableWorkflowNodesTag}}
 			for _, id := range []string{"backend", "backend-review", "frontend", "frontend-review"} {
 				node := domain.WorkflowNode{ID: id, Name: id, Type: "agent", AgentID: "implement-role"}
 				if target, review := strings.CutSuffix(id, "-review"); review && tc.reviewUsed {

@@ -69,7 +69,7 @@ func prepareAssistantAgentCLIInvocation(kind string, o assistantEngineInvocation
 	}
 	command, input, err := runtime.StageAgentCLIConversationCommand(o.Root, kind, runtime.AgentCLICommandOptions{
 		Binary: o.Bin, Model: o.Model, Effort: o.Effort, Resume: resume, Prompt: o.Prompt,
-		SystemPrompt: o.SystemPrompt, SystemPromptFile: systemFile, Chat: true, Workspace: o.Workspace, AgentFile: agentFile,
+		SystemPrompt: o.SystemPrompt, SystemPromptFile: systemFile, Chat: true, Workspace: o.Workspace, ReviewOnly: o.ReviewOnly, AgentFile: agentFile,
 		RunnerLogin: o.RunnerLogin, ImagePaths: o.ImagePaths, ImageInput: o.ImageInput, CursorACP: cursorACP,
 	})
 	if err != nil {

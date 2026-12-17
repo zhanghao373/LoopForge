@@ -1419,8 +1419,10 @@ func resetReworkNodes(r *domain.Run, reset map[string]bool, targets []string, bu
 				// attempt is abandoned, and the rerun must count as a new attempt
 				// rather than continue the interrupted one.
 				interrupted[id] = true
-				nr.Activity = ""
 			}
+			nr.Activity = ""
+			nr.ResumeSessionID = ""
+			nr.GateResult = nil
 			nr.RouteDecision, nr.SkipReason = nil, ""
 			nr.Status = "pending"
 			nr.Error = ""

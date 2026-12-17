@@ -26,7 +26,7 @@ func TestCodeReviewSingleNodeArgueMultiBackendFixLoopAndApprove(t *testing.T) {
 	wf := domain.WorkflowDefinition{
 		ID:               "wf-pr-loop",
 		Name:             "PR 交互式评审测试",
-		SandboxProfileID: "local",
+		SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "implement", Name: "代码实现", Type: "agent", AgentID: "developer"},
 			{
@@ -113,10 +113,10 @@ func TestCodeReviewSingleNodeArgueMultiBackendFixLoopAndApprove(t *testing.T) {
 				SuggestedFix: "当 u == nil 时返回空字符串",
 			},
 			{
-				Severity: "nit",
-				Title:    "建议给 Format 增加 Formatter 接口",
-				Evidence: "便于未来注入多种格式化实现。",
-				Path:     "helper.go",
+				Severity:  "nit",
+				Title:     "建议给 Format 增加 Formatter 接口",
+				Evidence:  "便于未来注入多种格式化实现。",
+				Path:      "helper.go",
 				StartLine: 3,
 			},
 		},
@@ -292,7 +292,7 @@ func TestCodeReviewReadOnlyRestoreDetachedArgueAndGreenfieldDiff(t *testing.T) {
 	wf := domain.WorkflowDefinition{
 		ID:               "wf-greenfield-cr",
 		Name:             "无仓库云工作区评审测试",
-		SandboxProfileID: "local",
+		SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{
 				ID:              "code-review",
@@ -459,7 +459,7 @@ func TestCodeReviewSplitAPIAndWorkerForwardingAndStaleReap(t *testing.T) {
 	wf := domain.WorkflowDefinition{
 		ID:               "wf-k8s-cr",
 		Name:             "K8s 多实例代码评审测试",
-		SandboxProfileID: "local",
+		SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{
 				ID:              "code-review",
@@ -607,7 +607,7 @@ func TestCodeReviewCrossReviewWithAntigravityInPersonalMode(t *testing.T) {
 	wf := domain.WorkflowDefinition{
 		ID:               "wf-cross-agy",
 		Name:             "异构 CLI 交叉审核测试",
-		SandboxProfileID: "local",
+		SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{
 			{ID: "impl", Name: "开发", Type: "agent", AgentID: "coder"},
 			{ID: "code-review", Name: "代码评审", Type: "agent", AgentID: "reviewer", InteractionMode: domain.NodeInteractionCodeReview},

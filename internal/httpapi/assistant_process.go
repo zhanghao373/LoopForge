@@ -27,18 +27,19 @@ import (
 
 type assistantHelperExecutionKey struct{}
 type assistantHelperExecution struct {
-	h         *assistantHandlers
-	owner     int64
-	projectID string
-	target    domain.AssistantExecutionTarget
+	localLogin bool
+	h          *assistantHandlers
+	owner      int64
+	projectID  string
+	target     domain.AssistantExecutionTarget
 }
 
-func (h *assistantHandlers) helperExecutionContext(ctx context.Context, owner int64, projectID string, target *domain.AssistantExecutionTarget) context.Context {
+func (h *assistantHandlers) helperExecutionContext(ctx context.Context, owner int64, projectID string, target *domain.AssistantExecutionTarget, localLogin ...bool) context.Context {
 	if target == nil || target.RunnerID == "" {
 		return ctx
 	}
 	return context.WithValue(ctx, assistantHelperExecutionKey{}, assistantHelperExecution{
-		h: h, owner: owner, projectID: projectID, target: *target,
+		h: h, owner: owner, projectID: projectID, target: *target, localLogin: len(localLogin) > 0 && localLogin[0],
 	})
 }
 
@@ -48,7 +49,7 @@ func helperCLIExecution(ctx context.Context, root string, actorID int64, engine 
 		return nil, false
 	}
 	s := &AgentToolSession{
-		ChatOwnerID: bound.owner, ChatSessionID: "helper-" + newAssistantSessionID(),
+		localLogin: bound.localLogin && bound.owner == actorID, ChatOwnerID: bound.owner, ChatSessionID: "helper-" + newAssistantSessionID(),
 		UserID: actorID, ProjectID: bound.projectID, ExecutionRunnerID: bound.target.RunnerID,
 		RuntimeMode: domain.AssistantModePlatform,
 	}

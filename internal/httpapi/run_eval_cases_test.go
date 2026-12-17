@@ -550,7 +550,7 @@ func TestLocalRunEvalThroughCodexRunner(t *testing.T) {
 	deps := &deps{repo: f.s, engine: f.e}
 	h := &runsHandlers{deps: deps, evalJobs: newRunEvalHub(), assistant: &assistantHandlers{deps: deps, runnerControls: hub}}
 	wf := domain.WorkflowDefinition{
-		ID: "local-eval-workflow", Name: "Local evaluate", SandboxProfileID: "local",
+		ID: "local-eval-workflow", Name: "Local evaluate", SandboxProfileID: "test-native",
 		Nodes: []domain.WorkflowNode{{ID: "review", MaxAttempts: 2}},
 	}
 	if err := f.s.PutWorkflow(wf); err != nil {
@@ -654,7 +654,7 @@ waitForEval:
 			if err != nil {
 				t.Fatal(err)
 			}
-			hub.resolveWorkspace(conn,message.RequestID, domain.RunnerWorkspaceResponse{Status: http.StatusOK, Payload: payload})
+			hub.resolveWorkspace(conn, message.RequestID, domain.RunnerWorkspaceResponse{Status: http.StatusOK, Payload: payload})
 		case <-job.done:
 			break waitForEval
 		case <-deadline:
