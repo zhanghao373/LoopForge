@@ -138,3 +138,24 @@ func TestLocalSourceAllowsGitRootContainingExcludedRunnerState(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalSourceControlBeforeRun(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	d := &Daemon{cfg: Config{DefaultWorkspaceRoot: workspace, LocalSourceRoots: []string{root}}}
+	listing := d.readRunnerWorkspace(t.Context(), domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationLocalSources})
+	if listing.Status != 200 {
+		t.Fatalf("pre-launch listing: %v", listing)
+	}
+	source := filepath.Join(root, "repo")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	req := domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationValidateLocalSources, LocalSourcePaths: []string{source}}
+	if result := d.readRunnerWorkspace(t.Context(), req); result.Status != 200 {
+		t.Fatalf("validate: %v", result)
+	}
+	req.LocalSourcePaths = []string{workspace}
+	if result := d.readRunnerWorkspace(t.Context(), req); result.Status == 200 {
+		t.Fatal("accepted path outside source roots")
+	}
+}

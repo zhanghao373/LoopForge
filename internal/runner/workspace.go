@@ -122,6 +122,27 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 	if d.updateReady.Load() {
 		return domain.RunnerWorkspaceResponse{Status: http.StatusConflict, Error: "Runner 即将重启，请稍后重试"}
 	}
+	if request.Operation == domain.RunnerWorkspaceOperationValidateLocalSources {
+		paths, err := d.resolveLocalSources(request.LocalSourcePaths)
+		if err != nil {
+			return domain.RunnerWorkspaceResponse{Status: 400, Error: err.Error()}
+		}
+		if request.LocalBranchDelivery {
+			if _, err := localBranchSources(ctx, paths); err != nil {
+				return runnerWorkspaceError(err)
+			}
+		}
+		return runnerWorkspacePayload(paths)
+	}
+	if request.Operation == domain.RunnerWorkspaceOperationLocalSources {
+		return d.readLocalSources(request.Path)
+	}
+	if request.Operation == domain.RunnerWorkspaceOperationLocalSOPDocuments {
+		return d.localSOPDocuments(request.RunID, request.LocalSOPDocuments)
+	}
+	if request.Operation == domain.RunnerWorkspaceOperationOpenArtifact {
+		return d.openLocalArtifact(ctx, request.LocalArtifact)
+	}
 	if request.Operation == domain.RunnerWorkspaceOperationRootSettings {
 		return d.workspaceRootSettings(ctx, request.WorkspaceRootSettings)
 	}
