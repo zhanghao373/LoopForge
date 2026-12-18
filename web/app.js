@@ -1113,9 +1113,6 @@ async function boot(){
     $$('[data-add="preview"], [data-dtab="clarify"], [data-view="bots"]').forEach(el=>el.hidden=true);
     const hint=$('#scheduleModelHint');
     if(hint)hint.textContent='到点使用保存人在所选 CLI 上配置的 Key 执行。';
-    if (!location.hash && !localStorage.getItem('agentflow.activeView') && !urlParams.has('chatSession') && !urlParams.has('chatIssue')) {
-      view = 'collaboration';
-    }
   }
   const agentChatEntry = $('[data-agent-chat-entry]');
   if (agentChatEntry) agentChatEntry.hidden = shell.capabilities?.agentChat !== true;

@@ -2,6 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chooseOption, loadApp, sampleBootstrap, settle } from '../lib/load-app.mjs';
 
+test('personal executors open the template catalog on first login without a saved view', async (t) => {
+  const shell = sampleBootstrap();
+  shell.capabilities = { ...shell.capabilities, personalExecutors: true };
+  const app = await loadApp({ routes: [{ path: '/api/bootstrap', body: shell }] });
+  t.after(app.close);
+  assert.doesNotMatch(app.document.querySelector('body > pre')?.textContent || '', /启动失败/);
+  assert.equal(app.evaluate('state.currentView'), 'sops');
+  assert.ok(app.document.querySelector('#sopsView.active'));
+});
+
 test('list paging, catalog visibility, URL safety, and workflow helpers return concrete domain results', async (t) => {
   const app = await loadApp();
   t.after(app.close);
