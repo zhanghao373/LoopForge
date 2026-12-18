@@ -127,7 +127,7 @@ func (h *assistantHandlers) assistantLoginRunner(userID int64, target *domain.As
 		return domain.Runner{}
 	}
 	runner, ok := h.repo.Runner(target.RunnerID)
-	if ok && runner.OwnerUserID == userID && runnerUsesLocalLogin(runner, engine) {
+	if ok && runner.OwnerUserID == userID && domain.SupportsRunnerLocalAuth(engine) && runner.RuntimeAuthMode(engine) == domain.RuntimeAuthLocal {
 		return runner
 	}
 	return domain.Runner{}

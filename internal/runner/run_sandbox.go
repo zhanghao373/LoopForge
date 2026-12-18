@@ -219,6 +219,7 @@ func taskSandboxSpec(task domain.RunnerTask) (runtime.SandboxRequirements, runti
 		for _, state := range frozen.CLIStates {
 			requirements.CLIStates = append(requirements.CLIStates, runtime.CLIStateRequirement{Directory: state.Directory, Files: append([]string(nil), state.Files...)})
 		}
+		return requirements, resources
 	}
 	requirements := runtime.ProviderRequirements(task.Provider)
 	requirements.RunnerLoginRelay = codexLoginRelay

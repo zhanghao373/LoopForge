@@ -940,7 +940,7 @@ func (d *Daemon) taskWorkspaceBase(task domain.RunnerTask) string {
 // and verification gates.
 func (d *Daemon) executeTerminal(ctx context.Context, task domain.RunnerTask) execResult {
 	workspace := d.taskWorkspace(task)
-	if err := d.checkoutInvocationWorkspace(ctx, workspace, task.Invocation); err != nil {
+	if err := d.prepareInvocationRoot(ctx, workspace, task.Invocation); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("repository checkout: %v", err)}
 	}
 	runDir, scopeErr := localSourceExecutionDirectory(workspace, task.Invocation)
@@ -1031,7 +1031,7 @@ func (d *Daemon) mcpTarget(requireCredentials bool, hostCredentials ...map[strin
 func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) (execResult, map[string]string) {
 	inv := task.Invocation
 	workspace := d.taskWorkspace(task)
-	if err := os.MkdirAll(workspace, 0o755); err != nil {
+	if err := d.prepareInvocationRoot(ctx, workspace, inv); err != nil {
 		return execResult{status: domain.RunnerTaskFailed, errMsg: fmt.Sprintf("workspace %s: %v", workspace, err)}, nil
 	}
 	sandbox, release, err := d.acquireExecutionTaskSandbox(ctx, task)

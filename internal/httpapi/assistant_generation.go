@@ -90,6 +90,10 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 	cliEngine, _ := assistantModelEngine(req.Model)
 	loginRunner := h.assistantLoginRunner(stored.ID, req.ExecutionTarget, cliEngine)
 	runnerLogin := loginRunner.ID != ""
+	if runnerLogin && !loginRunner.SupportsLocalConversationAuth() {
+		c.JSON(400, gin.H{"error": assistantEngineLabel(cliEngine) + " 本机登录需要执行机器升级至 " + domain.RunnerVersionLocalConversationAuth + "，或在执行机器中改用个人凭证"})
+		return
+	}
 	loginForModel := assistantLoginForModel(stored, req.Model, req.ExecutionTarget, runnerLogin)
 	user, model, refusal := h.assistantTurnUser(stored, req.Model, loginForModel)
 	if refusal != "" {
@@ -623,6 +627,10 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 	}
 	loginRunner := h.assistantLoginRunner(stored.ID, &target, cliEngine)
 	runnerLogin := loginRunner.ID != ""
+	if runnerLogin && !loginRunner.SupportsLocalConversationAuth() {
+		c.JSON(400, gin.H{"error": assistantEngineLabel(cliEngine) + " 本机登录需要执行机器升级至 " + domain.RunnerVersionLocalConversationAuth + "，或在执行机器中改用个人凭证"})
+		return
+	}
 	loginForModel := assistantLoginForModel(stored, model, &target, runnerLogin)
 	user, model, refusal := h.assistantTurnUser(stored, model, loginForModel)
 	if refusal != "" {

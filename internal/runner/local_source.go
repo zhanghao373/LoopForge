@@ -157,6 +157,15 @@ func (d *Daemon) resolveLocalSources(paths []string) ([]string, error) {
 }
 
 func (d *Daemon) checkoutInvocationWorkspace(ctx context.Context, workspace string, invocation *domain.RunnerInvocation, refreshClean ...bool) error {
+	if err := d.prepareInvocationRoot(ctx, workspace, invocation); err != nil {
+		return err
+	}
+	return checkoutInvocationRepositories(ctx, workspace, invocation, refreshClean...)
+}
+
+// Prepare local sources before creating a sandbox. Git checkout must wait for
+// the sandbox executor and happens exactly once in the caller.
+func (d *Daemon) prepareInvocationRoot(ctx context.Context, workspace string, invocation *domain.RunnerInvocation) error {
 	if paths := invocationSourcePaths(invocation); len(paths) > 0 {
 		if err := d.seedLocalSource(ctx, workspace, invocation, paths); err != nil {
 			return fmt.Errorf("准备本机目录副本: %w", err)
@@ -164,7 +173,7 @@ func (d *Daemon) checkoutInvocationWorkspace(ctx context.Context, workspace stri
 	} else if err := os.MkdirAll(workspace, 0o755); err != nil {
 		return err
 	}
-	return checkoutInvocationRepositories(ctx, workspace, invocation, refreshClean...)
+	return nil
 }
 
 func (d *Daemon) seedLocalSource(ctx context.Context, workspace string, invocation *domain.RunnerInvocation, paths []string) error {
