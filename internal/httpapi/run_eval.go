@@ -554,6 +554,8 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 		return h.repo.Agent(id)
 	})
 	facts := runeval.BuildFacts(run, catalog)
+	policy, coverageNote := runeval.ObservedPolicy(rec.Policy, facts)
+	rec.Policy = policy
 	rec.Facts = facts
 	_ = h.repo.PutRunEval(rec)
 	if emit != nil {
@@ -572,7 +574,7 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 	}
 	defer os.RemoveAll(root)
 
-	system, prompt := runeval.BuildPrompt(rec.Policy, facts, rec.Feedback)
+	system, prompt := runeval.BuildPrompt(policy, facts, rec.Feedback)
 	raw, _, err := runAssistantCLI(ctx, assistantCLIRequest{
 		Prompt: redactAgentToolResult(prompt, user), Model: rec.Model, SystemPrompt: system,
 		UserID: user.ID, SessionRoot: root, ReviewOnly: true,
@@ -587,9 +589,12 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 	if err != nil {
 		return domain.RunEvalResult{}, fmt.Errorf("评测调用失败：%s", redactAgentToolResult(err.Error(), user))
 	}
-	result, err := runeval.ParseModelResult(redactAssistantSecrets(raw, user), rec.Policy)
+	result, err := runeval.ParseModelResult(redactAssistantSecrets(raw, user), policy)
 	if err != nil {
 		return domain.RunEvalResult{}, err
+	}
+	if coverageNote != "" {
+		result.Summary = coverageNote + "\n" + result.Summary
 	}
 	return result, nil
 }
