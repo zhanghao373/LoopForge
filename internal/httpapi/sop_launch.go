@@ -13,6 +13,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
 	"agentflow/internal/repo"
+	"agentflow/internal/runnerpolicy"
 	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
@@ -87,12 +88,27 @@ func (h *runsHandlers) sopLaunchOptions(c *gin.Context) {
 	}
 	user, _ := h.repo.User(current.ID)
 	out := sopLaunchOptions{LocalSourceGroups: wf.LocalSourceLaunchGroups(), DefaultRunner: h.repo.DefaultRunner(user.ID), Runners: []sopLaunchRunner{}, CLIs: items, RequiresSource: sopLaunchNeedsSource(wf), LocalBranchDelivery: runtime.PersonalExecutorsOnly() && wf.SupportsLocalBranchDelivery()}
+	policy, err := runnerpolicy.Load()
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	target := policy.Target(wf.ID)
 	for _, runner := range h.repo.Runners() {
-		if runner.OwnerUserID == current.ID {
+		if runner.OwnerUserID == current.ID && (target == "" || runner.ID == target) {
 			out.Runners = append(out.Runners, launchRunnerStatus(runner, user, items, true))
 		}
 	}
-	out.Cloud = h.cloudLaunchStatus(project.ID, user, wf, items)
+	if target != "" {
+		if len(out.Runners) == 0 {
+			c.JSON(http.StatusConflict, gin.H{"error": "请先将指定执行机器绑定到当前账号"})
+			return
+		}
+		out.DefaultRunner = target
+		out.Cloud = sopLaunchRunner{Name: "云端", Error: "流程已绑定专用执行机器"}
+	} else {
+		out.Cloud = h.cloudLaunchStatus(project.ID, user, wf, items)
+	}
 	c.JSON(http.StatusOK, out)
 }
 
@@ -260,6 +276,13 @@ func (h *runsHandlers) resolveSOPLaunch(ctx context.Context, requested sopLaunch
 	items, err := h.engine.SOPLaunchCLIs(workflow)
 	if err != nil {
 		return result, err
+	}
+	policy, err := runnerpolicy.Load()
+	if err != nil {
+		return result, err
+	}
+	if target := policy.Target(workflow.ID); target != "" && (requested.Mode != "runner" || requested.RunnerID != target) {
+		return result, fmt.Errorf("该流程只能在指定执行机器上运行，请刷新后重试")
 	}
 	paths := requested.localSources()
 	if requested.LocalBranchDelivery && (!runtime.PersonalExecutorsOnly() || requested.Mode != "runner" || len(paths) == 0 || !workflow.SupportsLocalBranchDelivery()) {

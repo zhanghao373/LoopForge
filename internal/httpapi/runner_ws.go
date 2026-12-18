@@ -17,6 +17,7 @@ import (
 	"agentflow/internal/engine"
 	"agentflow/internal/gitwork"
 	"agentflow/internal/preview"
+	"agentflow/internal/runnerpolicy"
 	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
@@ -146,6 +147,13 @@ func (h *runnerControlHub) requestRelayed(ctx context.Context, runnerID string, 
 func (h *runnerControlHub) request(ctx context.Context, runnerID string, request domain.RunnerWorkspaceRequest, mayRelay, expectReconnect bool) (domain.RunnerWorkspaceResponse, error) {
 	if runnerID == "" {
 		return domain.RunnerWorkspaceResponse{}, errRunnerWorkspaceUnavailable
+	}
+	policy, err := runnerpolicy.Load()
+	if err != nil {
+		return domain.RunnerWorkspaceResponse{}, err
+	}
+	if runnerID == policy.Evaluation && (strings.HasPrefix(request.Operation, "conversation_") || request.Operation == domain.RunnerWorkspaceOperationTerminal) {
+		return domain.RunnerWorkspaceResponse{}, fmt.Errorf("测评专机不接受独立对话或交互终端")
 	}
 	var waitUntil time.Time
 	for attempt := 0; attempt < 4; attempt++ {

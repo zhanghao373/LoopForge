@@ -582,6 +582,9 @@ func (r *RunnersRepo) PutRunnerTask(v domain.RunnerTask) error {
 	if strings.TrimSpace(v.ID) == "" {
 		return fmt.Errorf("runner task id is required")
 	}
+	if err := r.checkTaskRoute(v); err != nil {
+		return err
+	}
 	if strings.TrimSpace(v.Provider) == "" {
 		return fmt.Errorf("runner task provider is required")
 	}
@@ -656,7 +659,7 @@ func (r *RunnersRepo) RunnerTaskAvailable(runnerID string, providers []string) (
 		return false, nil
 	}
 	var rows []runnerTaskRow
-	err := r.DB.Select("id").Where("status = ? AND (runner_id = '' OR runner_id = ?) AND provider IN ?", domain.RunnerTaskQueued, runnerID, allowed).Limit(1).Find(&rows).Error
+	err := eligibleTasks(r.DB, runnerID, allowed).Select("id").Limit(1).Find(&rows).Error
 	return len(rows) > 0, err
 }
 
@@ -685,8 +688,7 @@ func (r *RunnersRepo) ClaimRunnerTask(runnerID string, providers []string, now t
 	err := r.DB.Transaction(func(tx *gorm.DB) error {
 		var rows []runnerTaskRow
 		// Select only what the lease update needs; see RunnerTasks.
-		if err := r.locking(tx).Select("id", "attempt").
-			Where("status = ? AND (runner_id = '' OR runner_id = ?) AND provider IN ?", domain.RunnerTaskQueued, runnerID, allowed).
+		if err := eligibleTasks(r.locking(tx), runnerID, allowed).Select("id", "attempt").
 			Order("created_at").Limit(1).
 			Find(&rows).Error; err != nil {
 			return err
