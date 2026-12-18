@@ -43,6 +43,10 @@ func BuildPromptWithFeedback(policy domain.RunEvalPolicy, facts domain.RunEvalFa
 	b.WriteString("- 追加角色任务说明：target=agent、action=append_task_prompt、text，text 填写实际要追加的完整正文。\n")
 	b.WriteString("- 修改角色门禁：target=agent、action=upsert_gate、gate，gate 包含 id/name/mode/required 及适用的 stage/commands/executionScope/onFailure。移除门禁用 action=remove_gate 并给出 gate.id。\n")
 	b.WriteString("- 不要整份重写 LOOP 或角色，不要改边或删节点。\n")
+	b.WriteString("- 先核对运行时实际可用的工具、数据、交付权限、预算和节点任务。editableCatalog 是当前可编辑配置，不能倒推历史能力。未提供的能力和证据不作失败或成功依据。仅依据可观察行为打分，仅对列出的评分维度打分，在 summary 标明证据局限。\n")
+	b.WriteString("- coverage.digestOmitted 大于零表示只抽取了部分事件，未出现在摘要中不能证明未执行。toolEventsWithoutId 大于零时可能有未关联的开始和结束事件，不得仅凭事件计数判定浪费。工具名称相同不代表参数相同，多次验证要核对是否有新证据。\n")
+	b.WriteString("- execDurationMs 是节点耗时之和，可因并发超过墙钟。coverage.activeMs 是有起止记录的节点区间并集。缺少时间、Token 或缓存数据时不得推断等待或浪费。区分任务目标、局部验证、根因、交付和实际收益。合法的证据不足或权限范围内的停止不等同于执行失败。\n")
+	b.WriteString("- 只为可归责且有具体证据的问题提出配置变更。缺少上游数据时指出所缺证据，不要通过降低门禁、扩大权限或增加重试来补偿。\n")
 	b.WriteString("评分维度：\n")
 	for _, dim := range policy.Dimensions {
 		b.WriteString(fmt.Sprintf("- %s（%s，权重 %d）：%s\n", dim.ID, dim.Name, dim.Weight, dim.Question))

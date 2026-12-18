@@ -51,8 +51,10 @@ func BuildFacts(run domain.Run, catalog domain.RunEvalCatalog) domain.RunEvalFac
 	verification := map[string]int{}
 	toolCounts := map[string]*domain.RunEvalToolRepeat{}
 	errorCounts := map[string]*domain.RunEvalErrorFact{}
-	var digest []domain.RunEvalDigestEvent
-	for _, ev := range run.Telemetry {
+	var eligible []int
+	calls := make(map[callKey]domain.TelemetryEvent)
+	facts.Coverage.TokenUsageReported = hasUsage(run.Usage)
+	for i, ev := range run.Telemetry {
 		switch ev.Category {
 		case "lifecycle":
 			if ev.Phase == "start" || strings.Contains(strings.ToLower(ev.Name), "start") {
@@ -61,7 +63,11 @@ func BuildFacts(run domain.Run, catalog domain.RunEvalCatalog) domain.RunEvalFac
 		case "verification":
 			verification[ev.NodeID]++
 		case "tool":
-			bumpToolRepeat(toolCounts, ev)
+			facts.Coverage.ToolEvents++
+			if !mergeCall(calls, ev) {
+				facts.Coverage.ToolEventsWithoutID++
+				bumpToolRepeat(toolCounts, ev)
+			}
 		case "error":
 			text := ev.Message
 			if ev.Error != nil && ev.Error.Message != "" {
@@ -69,9 +75,12 @@ func BuildFacts(run domain.Run, catalog domain.RunEvalCatalog) domain.RunEvalFac
 			}
 			bumpError(errorCounts, ev.NodeID, text)
 		}
-		if keepDigest(ev) && len(digest) < maxDigestEvents {
-			digest = append(digest, digestEvent(ev))
+		if keepDigest(ev) {
+			eligible = append(eligible, i)
 		}
+	}
+	for _, call := range calls {
+		bumpToolRepeat(toolCounts, call)
 	}
 	for _, ev := range run.Events {
 		facts.EventTypes[ev.Type]++
@@ -104,6 +113,7 @@ func BuildFacts(run domain.Run, catalog domain.RunEvalCatalog) domain.RunEvalFac
 			fact.ReworkCount = nr.ReworkCount
 			fact.ToolCalls = nr.ToolCalls
 			fact.Usage = nr.Usage
+			facts.Coverage.TokenUsageReported = facts.Coverage.TokenUsageReported || hasUsage(nr.Usage)
 			fact.Error = clip(nr.Error, maxErrorText)
 			fact.DurationMs = elapsedMs(nr.StartedAt, nr.FinishedAt)
 			facts.ExecDurationMs += fact.DurationMs
@@ -112,7 +122,10 @@ func BuildFacts(run domain.Run, catalog domain.RunEvalCatalog) domain.RunEvalFac
 	}
 	facts.ToolRepeats = rankedTools(toolCounts)
 	facts.Errors = rankedErrors(errorCounts)
-	facts.Digest = digest
+	facts.Digest = sampleDigest(run.Telemetry, eligible)
+	facts.Coverage.DigestEligible = len(eligible)
+	facts.Coverage.DigestOmitted = len(eligible) - len(facts.Digest)
+	facts.Coverage.ActiveMs, facts.Coverage.TimedNodes = activeTime(run)
 	return facts
 }
 
@@ -142,11 +155,13 @@ func orderedNodeIDs(run domain.Run) []string {
 		ids = append(ids, node.ID)
 		seen[node.ID] = true
 	}
+	declared := len(ids)
 	for id := range run.Nodes {
 		if !seen[id] {
 			ids = append(ids, id)
 		}
 	}
+	sort.Strings(ids[declared:])
 	return ids
 }
 
@@ -214,7 +229,7 @@ func bumpToolRepeat(bag map[string]*domain.RunEvalToolRepeat, ev domain.Telemetr
 	if ev.Phase == "" || ev.Phase == "start" || ev.Phase == "finish" {
 		item.Count++
 	}
-	if ev.Error != nil || ev.Phase == "error" || ev.Level == "error" {
+	if toolFailed(ev) {
 		item.Failed++
 	}
 }
@@ -231,7 +246,13 @@ func rankedTools(bag map[string]*domain.RunEvalToolRepeat) []domain.RunEvalToolR
 		if out[i].Failed != out[j].Failed {
 			return out[i].Failed > out[j].Failed
 		}
-		return out[i].Count > out[j].Count
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		if out[i].NodeID != out[j].NodeID {
+			return out[i].NodeID < out[j].NodeID
+		}
+		return out[i].Tool < out[j].Tool
 	})
 	if len(out) > maxToolRepeats {
 		out = out[:maxToolRepeats]
@@ -244,7 +265,15 @@ func rankedErrors(bag map[string]*domain.RunEvalErrorFact) []domain.RunEvalError
 	for _, item := range bag {
 		out = append(out, *item)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Count > out[j].Count })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		if out[i].NodeID != out[j].NodeID {
+			return out[i].NodeID < out[j].NodeID
+		}
+		return out[i].Text < out[j].Text
+	})
 	if len(out) > maxErrorFacts {
 		out = out[:maxErrorFacts]
 	}

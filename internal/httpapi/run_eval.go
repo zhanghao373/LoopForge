@@ -567,6 +567,8 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 		return h.repo.Agent(id)
 	})
 	facts := runeval.BuildFacts(run, catalog)
+	policy, coverageNote := runeval.ObservedPolicy(rec.Policy, facts)
+	rec.Policy = policy
 	rec.Facts = facts
 	_ = h.repo.PutRunEval(rec)
 	if rec.RunnerID != "" {
@@ -581,7 +583,7 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 		return domain.RunEvalResult{}, err
 	}
 	defer os.RemoveAll(root)
-	system, prompt := runeval.BuildPromptWithFeedback(rec.Policy, facts, rec.Feedback, locale.FromContext(ctx))
+	system, prompt := runeval.BuildPromptWithFeedback(policy, facts, rec.Feedback, locale.FromContext(ctx))
 	prompt = redactAgentToolResult(prompt, user)
 	lang := locale.FromContext(ctx)
 	emitRunEvalStage(emit, "evaluating", lang.Text("正在用 "+rec.Model+" 分析并评分", "Evaluating the run with "+rec.Model))
@@ -590,9 +592,12 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 		return domain.RunEvalResult{}, fmt.Errorf("评测调用失败：%s", redactAgentToolResult(err.Error(), user))
 	}
 	emitRunEvalStage(emit, "validating", lang.Text("正在校验评分并保存报告", "Validating the score and saving the report"))
-	result, err := runeval.ParseModelResult(raw, rec.Policy)
+	result, err := runeval.ParseModelResult(redactAssistantSecrets(raw, user), policy)
 	if err != nil {
 		return domain.RunEvalResult{}, err
+	}
+	if coverageNote != "" {
+		result.Summary = coverageNote + "\n" + result.Summary
 	}
 	return result, nil
 }

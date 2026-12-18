@@ -107,7 +107,19 @@ type RunEvalDigestEvent struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// RunEvalCoverage separates missing telemetry from observed execution failures.
+type RunEvalCoverage struct {
+	DigestEligible      int   `json:"digestEligible"`
+	DigestOmitted       int   `json:"digestOmitted"`
+	ActiveMs            int64 `json:"activeMs"`
+	TimedNodes          int   `json:"timedNodes"`
+	ToolEvents          int   `json:"toolEvents"`
+	ToolEventsWithoutID int   `json:"toolEventsWithoutId"`
+	TokenUsageReported  bool  `json:"tokenUsageReported"`
+}
+
 type RunEvalFacts struct {
+	Coverage        RunEvalCoverage      `json:"coverage"`
 	RunID           string               `json:"runId"`
 	WorkflowID      string               `json:"workflowId"`
 	WorkflowName    string               `json:"workflowName,omitempty"`
